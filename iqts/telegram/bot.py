@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from iqts.data.calendar import IST
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -78,7 +78,12 @@ def format_status_dashboard(cfg: IQTSConfig) -> str:
         if backups:
             last_backup = backups[-1].name
 
-    now_ist = datetime.now(ZoneInfo(cfg.timezone)).strftime("%Y-%m-%d %H:%M:%S IST")
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(cfg.timezone)
+    except Exception:
+        tz = IST
+    now_ist = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S IST")
     data_status = "READY" if bar_count > 0 else "IMPORT_REQUIRED"
 
     return (

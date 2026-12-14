@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from datetime import timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-IST = ZoneInfo("Asia/Kolkata")
+try:
+    IST = ZoneInfo("Asia/Kolkata")
+except ZoneInfoNotFoundError:  # pragma: no cover
+    IST = timezone(timedelta(hours=5, minutes=30), name="IST")
 MARKET_OPEN_IST = time(9, 15)
 MARKET_CLOSE_IST = time(15, 30)
 

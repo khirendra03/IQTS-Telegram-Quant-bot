@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== IQTS Telegram Quant Assistant v0.2.0 Installer ==="
+echo "=== IQTS Telegram Quant Assistant v0.2.1 Installer ==="
 
 IS_TERMUX=false
 if [[ -n "${TERMUX_VERSION:-}" ]] || [[ "${PREFIX:-}" == *"com.termux"* ]]; then
@@ -16,14 +16,23 @@ fi
 
 mkdir -p "$HOME/.iqts/backups" "$HOME/.iqts/logs"
 
-if [[ ! -d ".venv" ]]; then
-  python3 -m venv .venv --system-site-packages || python3 -m venv .venv
+if [[ ! -f ".venv/bin/activate" ]]; then
+  rm -rf .venv
+  if ! (python3 -m venv .venv --system-site-packages || python3 -m venv .venv); then
+    rm -rf .venv
+    echo "[!] venv unavailable on this Termux Python build; using Termux \$PREFIX Python directly."
+  fi
 fi
 
-# shellcheck disable=SC1091
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+if [[ -f ".venv/bin/activate" ]]; then
+  # shellcheck disable=SC1091
+  source .venv/bin/activate
+fi
+
+if [[ "$IS_TERMUX" == false ]]; then
+  python3 -m pip install --upgrade pip
+fi
+python3 -m pip install -r requirements.txt
 
 if [[ ! -f ".env" ]]; then
   cp .env.example .env

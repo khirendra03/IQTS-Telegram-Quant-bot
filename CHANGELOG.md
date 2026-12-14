@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.1] - 2026-12-14
+### Fixed (Termux & Python 3.14 Compatibility)
+- Added `asyncio.set_event_loop(asyncio.new_event_loop())` in `main.py` for Python 3.14+ compatibility with `python-telegram-bot`.
+- Added `tzdata>=2024.1` to `requirements.txt` and `pyproject.toml`, plus a safe `IST` (`UTC+05:30`) fallback in `iqts.data.calendar` and `iqts.telegram.bot`.
+- Updated `install.sh` to skip `pip install --upgrade pip` on Termux and fall back cleanly to Termux `$PREFIX` Python when `venv`/`ensurepip` is unavailable.
+
 ## [0.2.0] - 2026-12-13
 ### Added (v0.1.1 Hardening + v0.2 Market Data Infrastructure)
 - Per-user Telegram command rate limiting (`UserRateLimiter`).

@@ -1,7 +1,8 @@
-"""Entry point for IQTS Telegram Quant Assistant v0.2.0."""
+"""Entry point for IQTS Telegram Quant Assistant v0.2.1."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from iqts.core.config import load_config
@@ -37,6 +38,7 @@ def main() -> None:
 
     logger.info("Starting Telegram polling for %s v%s", cfg.app_name, cfg.version)
     app = create_application(cfg, log_file=log_file)
+    asyncio.set_event_loop(asyncio.new_event_loop())
     app.run_polling(drop_pending_updates=True)
 
 

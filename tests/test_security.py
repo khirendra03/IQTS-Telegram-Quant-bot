@@ -16,7 +16,7 @@ from iqts.security.auth import (
 def _make_cfg(db_path: Path, read_only: bool = False) -> IQTSConfig:
     return IQTSConfig(
         app_name="IQTS",
-        version="0.2.0",
+        version="0.2.1",
         timezone="Asia/Kolkata",
         live_execution_enabled=False,
         telegram_bot_token="dummy",

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "iqts-quant-assistant"
-version = "0.2.0"
+version = "0.2.1"
 description = "IQTS Telegram Quant Assistant — Termux-first quantitative research and paper-trading platform for Indian markets"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,6 +12,7 @@ dependencies = [
     "python-telegram-bot[job-queue]>=21.0,<22.0",
     "PyYAML>=6.0.1",
     "python-dotenv>=1.0.1",
+    "tzdata>=2024.1",
 ]
 
 [tool.pytest.ini_options]
