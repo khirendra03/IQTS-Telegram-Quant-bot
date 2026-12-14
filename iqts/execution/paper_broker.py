@@ -1,0 +1,315 @@
+"""Atomic Paper Trading Broker using integer paise accounting."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+from typing import Any
+
+from iqts.database.connection import get_connection, transaction
+from iqts.execution.charges import calculate_delivery_charges
+from iqts.risk.manager import evaluate_buy_risk
+from iqts.universe.security_master import resolve_symbol
+
+
+@dataclass(frozen=True)
+class PaperExecutionResult:
+    success: bool
+    message: str
+    order_id: str | None = None
+    symbol: str = ""
+    quantity: int = 0
+    fill_price_inr: float = 0.0
+    charges_inr: float = 0.0
+    net_pnl_inr: float | None = None
+
+
+def _to_paise(inr: float) -> int:
+    return int((Decimal(str(inr)) * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _to_inr(paise: int) -> float:
+    return float((Decimal(paise) / Decimal("100")).quantize(Decimal("0.01")))
+
+
+def ensure_paper_account(db_path: Path, risk_policy: dict[str, Any]) -> None:
+    cap = risk_policy.get("capital_policy", {})
+    start_p = _to_paise(float(cap.get("starting_capital_inr", 20000.0)))
+    res_p = _to_paise(float(cap.get("cash_reserve_inr", 2000.0)))
+    now_utc = datetime.now(timezone.utc).isoformat()
+    with transaction(db_path) as conn:
+        row = conn.execute("SELECT 1 FROM paper_account WHERE account_id = 'CASH_SWING';").fetchone()
+        if not row:
+            conn.execute(
+                """
+                INSERT INTO paper_account (
+                    account_id, starting_capital_paise, cash_balance_paise,
+                    reserved_capital_paise, realized_pnl_paise, total_charges_paise, updated_at_utc
+                ) VALUES (?, ?, ?, ?, 0, 0, ?);
+                """,
+                ("CASH_SWING", start_p, start_p, res_p, now_utc),
+            )
+
+
+def _compute_equity_paise(conn, cash_paise: int) -> tuple[int, int]:
+    """Return (deployed_cost_paise, open_stop_risk_paise)."""
+    rows = conn.execute(
+        "SELECT quantity, avg_entry_price, stop_loss FROM positions WHERE status = 'OPEN';"
+    ).fetchall()
+    deployed = 0
+    stop_risk = 0
+    for r in rows:
+        q = int(r["quantity"])
+        e_p = _to_paise(float(r["avg_entry_price"]))
+        s_p = _to_paise(float(r["stop_loss"]))
+        deployed += q * e_p
+        stop_risk += max(0, (e_p - s_p) * q)
+    return deployed, stop_risk
+
+
+def execute_paper_buy(
+    db_path: Path,
+    risk_policy: dict[str, Any],
+    symbol: str,
+    entry_price: float,
+    stop_loss: float,
+    target_price: float,
+    strategy_id: str = "swing_breakout_v1",
+    signal_id: str | None = None,
+    slippage_bps: float = 5.0,
+) -> PaperExecutionResult:
+    ensure_paper_account(db_path, risk_policy)
+    inst = resolve_symbol(db_path, symbol)
+    if not inst:
+        return PaperExecutionResult(False, f"Unknown symbol '{symbol}' in Security Master.", symbol=symbol)
+    canonical_sym = inst.nse_symbol or symbol.upper()
+
+    conn = get_connection(db_path)
+    try:
+        acct = conn.execute("SELECT * FROM paper_account WHERE account_id = 'CASH_SWING';").fetchone()
+        cash_p = int(acct["cash_balance_paise"])
+        deployed_p, _ = _compute_equity_paise(conn, cash_p)
+    finally:
+        conn.close()
+
+    total_equity_inr = _to_inr(cash_p + deployed_p)
+    cash_inr = _to_inr(cash_p)
+    fill_price = round(entry_price * (1.0 + slippage_bps / 10000.0), 2)
+
+    decision = evaluate_buy_risk(
+        db_path=db_path,
+        risk_policy=risk_policy,
+        symbol=canonical_sym,
+        entry_price=fill_price,
+        stop_loss=stop_loss,
+        cash_available_inr=cash_inr,
+        total_equity_inr=total_equity_inr,
+    )
+    if not decision.approved:
+        return PaperExecutionResult(
+            False,
+            f"Risk engine rejected {canonical_sym}: {', '.join(decision.rejection_reasons)}",
+            symbol=canonical_sym,
+        )
+
+    qty = decision.quantity
+    fill_p = _to_paise(fill_price)
+    gross_p = qty * fill_p
+    charges = calculate_delivery_charges("BUY", gross_p, risk_policy.get("statutory_costs"))
+    reserve_p = _to_paise(float(risk_policy.get("capital_policy", {}).get("cash_reserve_inr", 2000.0)))
+
+    # Ensure charges don't breach cash reserve
+    while qty > 0 and (cash_p - gross_p - charges.total_paise) < reserve_p:
+        qty -= 1
+        gross_p = qty * fill_p
+        charges = calculate_delivery_charges("BUY", gross_p, risk_policy.get("statutory_costs"))
+
+    if qty <= 0:
+        return PaperExecutionResult(False, "Insufficient cash after statutory charges and reserve.", symbol=canonical_sym)
+
+    order_id = f"ORD-{uuid.uuid4().hex[:10].upper()}"
+    fill_id = f"FIL-{uuid.uuid4().hex[:10].upper()}"
+    pos_id = f"POS-{uuid.uuid4().hex[:10].upper()}"
+    now_utc = datetime.now(timezone.utc).isoformat()
+
+    with transaction(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO strategies (strategy_id, name, version, engine_type, eligibility, config_json, updated_at_utc)
+            VALUES (?, ?, '1.1.0', 'SWING', 'PAPER_ELIGIBLE', '{}', ?)
+            ON CONFLICT(strategy_id) DO NOTHING;
+            """,
+            (strategy_id, strategy_id, now_utc),
+        )
+        conn.execute(
+            """
+            INSERT INTO paper_orders (order_id, signal_id, symbol, exchange, side, order_type, quantity, limit_price, status, created_at_utc)
+            VALUES (?, ?, ?, ?, 'BUY', 'MARKET', ?, ?, 'FILLED', ?);
+            """,
+            (order_id, signal_id, canonical_sym, inst.exchange_primary, qty, fill_price, now_utc),
+        )
+        conn.execute(
+            """
+            INSERT INTO paper_fills (fill_id, order_id, symbol, exchange, side, quantity, fill_price_paise, gross_value_paise, charges_paise, charges_breakdown_json, filled_at_utc)
+            VALUES (?, ?, ?, ?, 'BUY', ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                fill_id, order_id, canonical_sym, inst.exchange_primary, qty, fill_p,
+                gross_p, charges.total_paise, json.dumps(charges.__dict__), now_utc,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO positions (position_id, symbol, exchange, strategy_id, quantity, avg_entry_price, stop_loss, target_price, status, opened_at_utc)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?);
+            """,
+            (pos_id, canonical_sym, inst.exchange_primary, strategy_id, qty, fill_price, stop_loss, target_price, now_utc),
+        )
+        new_cash = cash_p - gross_p - charges.total_paise
+        conn.execute(
+            """
+            UPDATE paper_account
+            SET cash_balance_paise = ?, total_charges_paise = total_charges_paise + ?, updated_at_utc = ?
+            WHERE account_id = 'CASH_SWING';
+            """,
+            (new_cash, charges.total_paise, now_utc),
+        )
+
+    return PaperExecutionResult(
+        success=True,
+        message=f"Paper BUY filled: {qty} {canonical_sym} @ INR {fill_price:.2f} (Charges: INR {_to_inr(charges.total_paise):.2f})",
+        order_id=order_id,
+        symbol=canonical_sym,
+        quantity=qty,
+        fill_price_inr=fill_price,
+        charges_inr=_to_inr(charges.total_paise),
+    )
+
+
+def execute_paper_sell(
+    db_path: Path,
+    risk_policy: dict[str, Any],
+    symbol: str,
+    exit_price: float,
+    quantity: int | None = None,
+    exit_reason: str = "MANUAL_EXIT",
+    slippage_bps: float = 5.0,
+) -> PaperExecutionResult:
+    """Execute full or partial paper sell without corrupting original entry cost."""
+    ensure_paper_account(db_path, risk_policy)
+    canonical_sym = symbol.strip().upper().removesuffix(".NS").removesuffix(".BO")
+
+    conn = get_connection(db_path)
+    try:
+        pos = conn.execute(
+            "SELECT * FROM positions WHERE UPPER(symbol) = ? AND status = 'OPEN' LIMIT 1;",
+            (canonical_sym,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if not pos:
+        return PaperExecutionResult(False, f"No open paper position for {canonical_sym}.", symbol=canonical_sym)
+
+    held_qty = int(pos["quantity"])
+    sell_qty = held_qty if quantity is None else int(quantity)
+    if sell_qty <= 0 or sell_qty > held_qty:
+        return PaperExecutionResult(False, f"Invalid sell quantity {sell_qty} (held: {held_qty}).", symbol=canonical_sym)
+
+    fill_price = round(exit_price * (1.0 - slippage_bps / 10000.0), 2)
+    fill_p = _to_paise(fill_price)
+    entry_p = _to_paise(float(pos["avg_entry_price"]))
+    stop_p = _to_paise(float(pos["stop_loss"]))
+    gross_sell_p = sell_qty * fill_p
+
+    min_exit_inr = float(risk_policy.get("eligibility_gates", {}).get("min_economic_exit_value_inr", 2500.0))
+    if sell_qty < held_qty and _to_inr(gross_sell_p) < min_exit_inr:
+        return PaperExecutionResult(
+            False,
+            f"Partial exit value INR {_to_inr(gross_sell_p):.2f} is below minimum economic threshold INR {min_exit_inr:.0f} (DP fee drag).",
+            symbol=canonical_sym,
+        )
+
+    charges = calculate_delivery_charges("SELL", gross_sell_p, risk_policy.get("statutory_costs"))
+    gross_pnl_p = (fill_p - entry_p) * sell_qty
+    net_pnl_p = gross_pnl_p - charges.total_paise
+    risk_per_share_p = max(1, entry_p - stop_p)
+    r_mult = round((fill_p - entry_p) / risk_per_share_p, 2)
+
+    order_id = f"ORD-{uuid.uuid4().hex[:10].upper()}"
+    fill_id = f"FIL-{uuid.uuid4().hex[:10].upper()}"
+    trade_id = f"TRD-{uuid.uuid4().hex[:10].upper()}"
+    now_utc = datetime.now(timezone.utc).isoformat()
+    remaining_qty = held_qty - sell_qty
+
+    with transaction(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO paper_orders (order_id, signal_id, symbol, exchange, side, order_type, quantity, limit_price, status, created_at_utc)
+            VALUES (?, NULL, ?, ?, 'SELL', 'MARKET', ?, ?, 'FILLED', ?);
+            """,
+            (order_id, canonical_sym, pos["exchange"], sell_qty, fill_price, now_utc),
+        )
+        conn.execute(
+            """
+            INSERT INTO paper_fills (fill_id, order_id, symbol, exchange, side, quantity, fill_price_paise, gross_value_paise, charges_paise, charges_breakdown_json, filled_at_utc)
+            VALUES (?, ?, ?, ?, 'SELL', ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                fill_id, order_id, canonical_sym, pos["exchange"], sell_qty, fill_p,
+                gross_sell_p, charges.total_paise, json.dumps(charges.__dict__), now_utc,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO trade_history (
+                trade_id, position_id, symbol, exchange, strategy_id, quantity,
+                entry_price_paise, exit_price_paise, gross_pnl_paise, charges_paise,
+                net_pnl_paise, r_multiple, exit_reason, opened_at_utc, closed_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                trade_id, pos["position_id"], canonical_sym, pos["exchange"], pos["strategy_id"],
+                sell_qty, entry_p, fill_p, gross_pnl_p, charges.total_paise,
+                net_pnl_p, r_mult, exit_reason, pos["opened_at_utc"], now_utc,
+            ),
+        )
+        if remaining_qty == 0:
+            conn.execute(
+                "UPDATE positions SET quantity = 0, status = 'CLOSED', closed_at_utc = ? WHERE position_id = ?;",
+                (now_utc, pos["position_id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE positions SET quantity = ? WHERE position_id = ?;",
+                (remaining_qty, pos["position_id"]),
+            )
+        conn.execute(
+            """
+            UPDATE paper_account
+            SET cash_balance_paise = cash_balance_paise + ? - ?,
+                realized_pnl_paise = realized_pnl_paise + ?,
+                total_charges_paise = total_charges_paise + ?,
+                updated_at_utc = ?
+            WHERE account_id = 'CASH_SWING';
+            """,
+            (gross_sell_p, charges.total_paise, net_pnl_p, charges.total_paise, now_utc),
+        )
+
+    return PaperExecutionResult(
+        success=True,
+        message=(
+            f"Paper SELL filled: {sell_qty} {canonical_sym} @ INR {fill_price:.2f} | "
+            f"Net P&L: INR {_to_inr(net_pnl_p):+.2f} ({r_mult:+.2f}R)"
+        ),
+        order_id=order_id,
+        symbol=canonical_sym,
+        quantity=sell_qty,
+        fill_price_inr=fill_price,
+        charges_inr=_to_inr(charges.total_paise),
+        net_pnl_inr=_to_inr(net_pnl_p),
+    )

@@ -34,6 +34,7 @@ class IQTSConfig:
     heartbeat_interval_minutes: int = 15
     max_local_backups: int = 14
     max_android_backups: int = 30
+    google_finance_sheet_csv_url: str = ""
     risk_policy: dict[str, Any] = field(default_factory=dict)
     strategies: dict[str, Any] = field(default_factory=dict)
     notifications: dict[str, Any] = field(default_factory=dict)
@@ -129,6 +130,7 @@ def load_config(
         heartbeat_interval_minutes=int(tg_sec.get("heartbeat_interval_minutes", 15)),
         max_local_backups=int(mkt_sec.get("max_local_backups", 14)),
         max_android_backups=int(mkt_sec.get("max_android_backups", 30)),
+        google_finance_sheet_csv_url=os.environ.get("GOOGLE_FINANCE_SHEET_CSV_URL", "").strip(),
         risk_policy=risk,
         strategies=strategies,
         notifications=notifications,

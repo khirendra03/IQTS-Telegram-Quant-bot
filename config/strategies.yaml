@@ -18,8 +18,8 @@ engines:
     enabled: true
     mode: "RESEARCH_ONLY"
   portfolio_manager_v1:
-    enabled: false
-    mode: "PLANNED_V04"
+    enabled: true
+    mode: "ACTIVE_CONTROL"
   intraday_orb_v1:
     enabled: false
     mode: "PLANNED_V05"

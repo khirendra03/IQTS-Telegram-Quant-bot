@@ -223,6 +223,65 @@ MIGRATIONS: tuple[Migration, ...] = (
         );
         """,
     ),
+    Migration(
+        version=3,
+        name="003_paper_trading_and_risk",
+        sql="""
+        CREATE TABLE IF NOT EXISTS paper_account (
+            account_id TEXT PRIMARY KEY,
+            starting_capital_paise INTEGER NOT NULL,
+            cash_balance_paise INTEGER NOT NULL,
+            reserved_capital_paise INTEGER NOT NULL,
+            realized_pnl_paise INTEGER NOT NULL DEFAULT 0,
+            total_charges_paise INTEGER NOT NULL DEFAULT 0,
+            updated_at_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS paper_fills (
+            fill_id TEXT PRIMARY KEY,
+            order_id TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            side TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            fill_price_paise INTEGER NOT NULL,
+            gross_value_paise INTEGER NOT NULL,
+            charges_paise INTEGER NOT NULL,
+            charges_breakdown_json TEXT NOT NULL,
+            filled_at_utc TEXT NOT NULL,
+            FOREIGN KEY (order_id) REFERENCES paper_orders(order_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS trade_history (
+            trade_id TEXT PRIMARY KEY,
+            position_id TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            strategy_id TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            entry_price_paise INTEGER NOT NULL,
+            exit_price_paise INTEGER NOT NULL,
+            gross_pnl_paise INTEGER NOT NULL,
+            charges_paise INTEGER NOT NULL,
+            net_pnl_paise INTEGER NOT NULL,
+            r_multiple REAL NOT NULL,
+            exit_reason TEXT NOT NULL,
+            opened_at_utc TEXT NOT NULL,
+            closed_at_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS risk_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            total_equity_paise INTEGER NOT NULL,
+            deployed_capital_paise INTEGER NOT NULL,
+            open_stop_risk_paise INTEGER NOT NULL,
+            risk_pct REAL NOT NULL,
+            open_positions_count INTEGER NOT NULL,
+            sector_exposure_json TEXT NOT NULL,
+            snapshot_at_utc TEXT NOT NULL
+        );
+        """,
+    ),
 )
 
 

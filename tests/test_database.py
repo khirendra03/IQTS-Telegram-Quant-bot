@@ -18,7 +18,7 @@ class TestDatabase(unittest.TestCase):
             applied_first = run_migrations(db_path)
             self.assertEqual(
                 applied_first,
-                ["001_initial_foundation_schema", "002_market_data_and_security_master"],
+                ["001_initial_foundation_schema", "002_market_data_and_security_master", "003_paper_trading_and_risk"],
             )
             self.assertEqual(run_migrations(db_path), [])
 
