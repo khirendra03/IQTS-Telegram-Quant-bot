@@ -1,0 +1,18 @@
+channels:
+  telegram:
+    enabled: true
+  android_termux_api:
+    enabled: true
+
+events:
+  system_restart:
+    immediate: true
+  data_source_failure:
+    immediate: true
+  backup_completed:
+    immediate: false
+  daily_report:
+    schedule_ist: "16:00"
+  weekly_report:
+    day: "FRI"
+    schedule_ist: "16:30"

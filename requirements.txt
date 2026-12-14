@@ -1,0 +1,10 @@
+# Core v0.2 runtime
+python-telegram-bot[job-queue]>=21.0,<22.0
+PyYAML>=6.0.1
+python-dotenv>=1.0.1
+
+# Optional research provider (disabled unless explicitly invoked)
+# yfinance>=0.2.40
+
+# Testing
+pytest>=8.0.0

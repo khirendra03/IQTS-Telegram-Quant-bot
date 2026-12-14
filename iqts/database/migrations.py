@@ -1,0 +1,258 @@
+"""Versioned SQLite schema migrations for IQTS."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from iqts.database.connection import get_connection
+
+
+@dataclass(frozen=True)
+class Migration:
+    version: int
+    name: str
+    sql: str
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(
+        version=1,
+        name="001_initial_foundation_schema",
+        sql="""
+        CREATE TABLE IF NOT EXISTS system_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'INFO',
+            message TEXT NOT NULL,
+            metadata_json TEXT,
+            created_at_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor_user_id INTEGER,
+            action TEXT NOT NULL,
+            status TEXT NOT NULL,
+            details TEXT,
+            created_at_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS notification_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel TEXT NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            delivery_status TEXT NOT NULL,
+            error_message TEXT,
+            created_at_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS data_quality_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider TEXT NOT NULL,
+            symbol TEXT,
+            issue_type TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            details TEXT,
+            resolved INTEGER NOT NULL DEFAULT 0,
+            created_at_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS strategies (
+            strategy_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            engine_type TEXT NOT NULL,
+            eligibility TEXT NOT NULL,
+            config_json TEXT NOT NULL,
+            updated_at_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS signals (
+            signal_id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            strategy_id TEXT NOT NULL,
+            side TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            entry_price REAL NOT NULL,
+            stop_loss REAL NOT NULL,
+            target_price REAL NOT NULL,
+            risk_reward REAL NOT NULL,
+            score INTEGER NOT NULL,
+            data_quality_score INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            rejection_reason TEXT,
+            data_timestamp_utc TEXT NOT NULL,
+            strategy_version TEXT NOT NULL,
+            created_at_utc TEXT NOT NULL,
+            FOREIGN KEY (strategy_id) REFERENCES strategies(strategy_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS signal_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            signal_id TEXT NOT NULL,
+            from_status TEXT,
+            to_status TEXT NOT NULL,
+            note TEXT,
+            created_at_utc TEXT NOT NULL,
+            FOREIGN KEY (signal_id) REFERENCES signals(signal_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS paper_orders (
+            order_id TEXT PRIMARY KEY,
+            signal_id TEXT,
+            symbol TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            side TEXT NOT NULL,
+            order_type TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            limit_price REAL,
+            status TEXT NOT NULL,
+            created_at_utc TEXT NOT NULL,
+            FOREIGN KEY (signal_id) REFERENCES signals(signal_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS positions (
+            position_id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            strategy_id TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            avg_entry_price REAL NOT NULL,
+            stop_loss REAL NOT NULL,
+            target_price REAL NOT NULL,
+            status TEXT NOT NULL,
+            opened_at_utc TEXT NOT NULL,
+            closed_at_utc TEXT,
+            FOREIGN KEY (strategy_id) REFERENCES strategies(strategy_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            cash_balance_inr REAL NOT NULL,
+            deployed_capital_inr REAL NOT NULL,
+            reserved_capital_inr REAL NOT NULL,
+            unrealized_pnl_inr REAL NOT NULL,
+            realized_pnl_inr REAL NOT NULL,
+            total_equity_inr REAL NOT NULL,
+            snapshot_at_utc TEXT NOT NULL
+        );
+        """,
+    ),
+    Migration(
+        version=2,
+        name="002_market_data_and_security_master",
+        sql="""
+        CREATE TABLE IF NOT EXISTS symbols (
+            instrument_id TEXT PRIMARY KEY,
+            isin TEXT UNIQUE,
+            company_name TEXT NOT NULL,
+            nse_symbol TEXT,
+            bse_code TEXT,
+            exchange_primary TEXT NOT NULL DEFAULT 'NSE',
+            segment TEXT NOT NULL DEFAULT 'CM',
+            instrument_type TEXT NOT NULL DEFAULT 'EQ',
+            sector TEXT,
+            lot_size INTEGER NOT NULL DEFAULT 1,
+            is_liquid_universe INTEGER NOT NULL DEFAULT 0,
+            trading_status TEXT NOT NULL DEFAULT 'ACTIVE',
+            updated_at_utc TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_symbols_nse ON symbols(nse_symbol);
+        CREATE INDEX IF NOT EXISTS idx_symbols_bse ON symbols(bse_code);
+
+        CREATE TABLE IF NOT EXISTS market_bars (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            instrument_id TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            market_timestamp_utc TEXT NOT NULL,
+            open REAL NOT NULL,
+            high REAL NOT NULL,
+            low REAL NOT NULL,
+            close REAL NOT NULL,
+            volume REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'INR',
+            adjustment_status TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            data_quality_status TEXT NOT NULL,
+            data_quality_score INTEGER NOT NULL,
+            source_reference TEXT,
+            retrieved_at_utc TEXT NOT NULL,
+            UNIQUE(instrument_id, timeframe, market_timestamp_utc, adjustment_status),
+            FOREIGN KEY (instrument_id) REFERENCES symbols(instrument_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_bars_lookup
+            ON market_bars(instrument_id, timeframe, market_timestamp_utc);
+
+        CREATE TABLE IF NOT EXISTS market_quotes (
+            instrument_id TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            last_price REAL NOT NULL,
+            volume REAL,
+            market_timestamp_utc TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            data_quality_status TEXT NOT NULL,
+            retrieved_at_utc TEXT NOT NULL,
+            PRIMARY KEY (instrument_id, provider),
+            FOREIGN KEY (instrument_id) REFERENCES symbols(instrument_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS corporate_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            instrument_id TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            ex_date TEXT NOT NULL,
+            ratio_or_amount REAL NOT NULL,
+            source_reference TEXT,
+            created_at_utc TEXT NOT NULL,
+            FOREIGN KEY (instrument_id) REFERENCES symbols(instrument_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS exchange_holidays (
+            exchange TEXT NOT NULL,
+            holiday_date TEXT NOT NULL,
+            description TEXT NOT NULL,
+            PRIMARY KEY (exchange, holiday_date)
+        );
+        """,
+    ),
+)
+
+
+def run_migrations(db_path: Path) -> list[str]:
+    """Apply all pending SQLite migrations in order and return applied migration names."""
+    conn: sqlite3.Connection = get_connection(db_path)
+    applied_now: list[str] = []
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at_utc TEXT NOT NULL
+            );
+            """
+        )
+        rows = conn.execute("SELECT version FROM schema_migrations;").fetchall()
+        applied_versions = {int(r["version"]) for r in rows}
+
+        for mig in MIGRATIONS:
+            if mig.version in applied_versions:
+                continue
+            with conn:
+                conn.executescript(mig.sql)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at_utc) VALUES (?, ?, ?);",
+                    (mig.version, mig.name, datetime.now(timezone.utc).isoformat()),
+                )
+            applied_now.append(mig.name)
+    finally:
+        conn.close()
+    return applied_now

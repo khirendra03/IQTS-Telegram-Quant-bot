@@ -1,0 +1,51 @@
+# Initial canonical Security Master seed (extend via CSV import)
+instruments:
+  - isin: "INE002A01018"
+    company_name: "Reliance Industries Limited"
+    nse_symbol: "RELIANCE"
+    bse_code: "500325"
+    sector: "Energy"
+    instrument_type: "EQ"
+    is_liquid_universe: true
+  - isin: "INE040A01034"
+    company_name: "HDFC Bank Limited"
+    nse_symbol: "HDFCBANK"
+    bse_code: "500180"
+    sector: "Financial Services"
+    instrument_type: "EQ"
+    is_liquid_universe: true
+  - isin: "INE467B01029"
+    company_name: "Tata Consultancy Services Limited"
+    nse_symbol: "TCS"
+    bse_code: "532540"
+    sector: "Information Technology"
+    instrument_type: "EQ"
+    is_liquid_universe: true
+  - isin: "INE009A01021"
+    company_name: "Infosys Limited"
+    nse_symbol: "INFY"
+    bse_code: "500209"
+    sector: "Information Technology"
+    instrument_type: "EQ"
+    is_liquid_universe: true
+  - isin: "INE733E01010"
+    company_name: "NTPC Limited"
+    nse_symbol: "NTPC"
+    bse_code: "532555"
+    sector: "Power"
+    instrument_type: "EQ"
+    is_liquid_universe: true
+  - isin: "INE522F01014"
+    company_name: "Coal India Limited"
+    nse_symbol: "COALINDIA"
+    bse_code: "533278"
+    sector: "Metals & Mining"
+    instrument_type: "EQ"
+    is_liquid_universe: true
+  - isin: "INDEX_NIFTY50"
+    company_name: "Nifty 50 Index"
+    nse_symbol: "NIFTY50"
+    bse_code: "SENSEX_BENCH"
+    sector: "Benchmark"
+    instrument_type: "INDEX"
+    is_liquid_universe: true

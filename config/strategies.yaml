@@ -1,0 +1,37 @@
+engines:
+  swing_breakout_v1:
+    enabled: true
+    mode: "PAPER_ELIGIBLE"
+    timeframe: "1d"
+    benchmark: "NIFTY50"
+    rs_lookback_days: 126
+    ema_fast: 50
+    ema_slow: 200
+    breakout_period: 20
+    atr_period: 14
+    atr_stop_multiplier: 2.0
+    reward_risk_ratio: 3.0
+    volume_multiplier: 1.5
+    min_score: 70
+  intraday_orb_v1:
+    enabled: true
+    mode: "RESEARCH_ONLY"
+    timeframes: ["5m", "15m"]
+  momentum_ranker_v1:
+    enabled: true
+    mode: "RESEARCH_ONLY"
+  options_analytics_v1:
+    enabled: true
+    mode: "RESEARCH_ONLY"
+  futures_analytics_v1:
+    enabled: true
+    mode: "RESEARCH_ONLY"
+  news_intelligence_v1:
+    enabled: true
+    mode: "RESEARCH_ONLY"
+  fundamental_lynch_v1:
+    enabled: true
+    mode: "RESEARCH_ONLY"
+  portfolio_manager_v1:
+    enabled: true
+    mode: "ACTIVE_CONTROL"

@@ -1,0 +1,24 @@
+capital_policy:
+  starting_capital_inr: 20000.0
+  cash_reserve_inr: 2000.0
+  max_positions: 2
+  max_position_allocation_inr: 9000.0
+  risk_per_trade_pct: 0.75
+  max_risk_per_trade_inr: 150.0
+  aggregate_stop_risk_cap_pct: 1.5
+  max_aggregate_stop_risk_inr: 300.0
+
+eligibility_gates:
+  cash_swing_min_capital_inr: 20000.0
+  options_debit_spread_min_capital_inr: 100000.0
+  futures_min_capital_inr: 350000.0
+  min_economic_exit_value_inr: 2500.0
+
+statutory_costs:
+  effective_fy: "2026-27"
+  nse_cash_txn_charge_pct: 0.00307
+  delivery_stt_pct: 0.1
+  stamp_duty_buy_pct: 0.015
+  sebi_turnover_fee_pct: 0.0001
+  gst_pct: 18.0
+  dp_sell_charge_inr: 15.93
