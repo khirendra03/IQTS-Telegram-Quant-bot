@@ -21,9 +21,14 @@ engines:
     enabled: true
     mode: "ACTIVE_CONTROL"
   intraday_orb_v1:
-    enabled: false
-    mode: "PLANNED_V05"
+    enabled: true
+    mode: "RESEARCH_ONLY"
     timeframes: ["5m", "15m"]
+    opening_range_minutes: 15
+    volume_multiplier: 1.5
+    atr_stop_multiplier: 1.5
+    reward_risk_ratio: 2.0
+    cutoff_ist_hhmm: "15:00"
   fundamental_lynch_v1:
     enabled: false
     mode: "PLANNED_V06"

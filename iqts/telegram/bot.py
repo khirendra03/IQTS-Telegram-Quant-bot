@@ -25,6 +25,7 @@ from iqts.database.backup import create_backup
 from iqts.database.connection import get_connection
 from iqts.engines.momentum import run_momentum_ranker
 from iqts.engines.regime import assess_market_regime
+from iqts.engines.intraday import run_intraday_scan
 from iqts.engines.swing import run_swing_scan
 from iqts.execution.paper_broker import execute_paper_buy, execute_paper_sell
 from iqts.portfolio.ledger import get_portfolio_summary, get_recent_journal
@@ -271,6 +272,29 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
                 lines.append(f"- {sec}: {avg_s}/100 ({cnt} stocks)")
         await update.effective_message.reply_text("\n".join(lines))
 
+
+    async def intraday_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/intraday", cfg, limiter):
+            return
+        tf = context.args[0] if (context.args and context.args[0] in {"5m", "15m"}) else "5m"
+        intra_cfg = cfg.strategies.get("engines", {}).get("intraday_orb_v1", {})
+        cands = run_intraday_scan(cfg.db_path, timeframe=tf, strategy_cfg=intra_cfg)
+        active = [c for c in cands if c.status == "RESEARCH_SIGNAL"]
+        if not active:
+            await update.effective_message.reply_text(
+                f"IQTS INTRADAY ({tf}, RESEARCH_ONLY)\n"
+                f"Evaluated {len(cands)} stocks. No active ORB/VWAP setups."
+            )
+            return
+        lines = [f"IQTS INTRADAY ({tf}, RESEARCH_ONLY — NOT FOR ₹20K LIVE):"]
+        for c in active[:5]:
+            lines.append(
+                f"\n{c.symbol} [{c.setup_type}] @ {c.bar_timestamp_ist}\n"
+                f"Entry: INR {c.entry} | SL: INR {c.stop_loss} | Target: INR {c.target}\n"
+                f"VWAP: {c.vwap} | OR: {c.or_low}-{c.or_high} | RelVol: {c.rel_volume}x"
+            )
+        await update.effective_message.reply_text("\n".join(lines))
+
     async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/scan", cfg, limiter):
             return
@@ -493,6 +517,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
     app.add_handler(CommandHandler("syncdata", syncdata_cmd))
     app.add_handler(CommandHandler("regime", regime_cmd))
     app.add_handler(CommandHandler("swing", swing_cmd))
+    app.add_handler(CommandHandler("intraday", intraday_cmd))
     app.add_handler(CommandHandler("momentum", momentum_cmd))
     app.add_handler(CommandHandler("top10", momentum_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
