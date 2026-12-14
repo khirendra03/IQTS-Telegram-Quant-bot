@@ -13,7 +13,9 @@ if command -v termux-wake-lock >/dev/null 2>&1; then
   termux-wake-lock || true
 fi
 
+STOP_REQUESTED=false
 cleanup() {
+  STOP_REQUESTED=true
   if command -v termux-wake-unlock >/dev/null 2>&1; then
     termux-wake-unlock || true
   fi
@@ -31,8 +33,7 @@ while true; do
   END_TS=$(date +%s)
   RUNTIME=$((END_TS - START_TS))
 
-  if [[ $EXIT_CODE -eq 0 ]]; then
-    echo "[+] Clean exit (0). Stopping supervisor."
+  if [[ "$STOP_REQUESTED" == true ]]; then
     cleanup
   fi
 

@@ -197,7 +197,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         if not await _guard(update, "/swing", cfg, limiter):
             return
         swing_cfg = cfg.strategies.get("engines", {}).get("swing_breakout_v1", {})
-        regime_info, cands = run_swing_scan(cfg.db_path, strategy_cfg=swing_cfg, persist_signals=True)
+        regime_info, cands = run_swing_scan(cfg.db_path, strategy_cfg=swing_cfg, holidays=cfg.holidays, persist_signals=(not cfg.read_only_mode))
         validated = [c for c in cands if c.status == "VALIDATED"]
         if not validated:
             await update.effective_message.reply_text(
@@ -211,7 +211,8 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             lines.append(
                 f"\n[{c.signal_id}] {c.symbol} ({c.exchange}) — {c.score}/100 ({c.classification})\n"
                 f"Entry: INR {c.entry} | SL: INR {c.stop_loss} | Target (3R): INR {c.target}\n"
-                f"RS126: {c.rs_126_pct:+.2f}% | RelVol: {c.rel_volume}x | DQ: {c.data_quality_score}/100"
+                f"RS126: {f'{c.rs_126_pct:+.2f}%' if c.rs_126_pct is not None else 'N/A'} | RelVol: {c.rel_volume}x | DQ: {c.data_quality_score}/100\n"
+                f"Provider: {c.provider} | Bar: {c.data_timestamp_utc[:10]}"
             )
         await update.effective_message.reply_text("\n".join(lines))
 
@@ -227,8 +228,9 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         lines = ["TOP 10 MOMENTUM STOCKS (100-pt Model):"]
         for idx, r in enumerate(rep.top_momentum, start=1):
             brk = " [BRK]" if r.is_breakout else ""
+            rs_txt = f"{r.rs_126_pct:+.1f}%" if r.rs_126_pct is not None else "N/A"
             lines.append(
-                f"{idx}. {r.symbol} ({r.sector}) — {r.score}/100 | Close {r.close} | RS126 {r.rs_126_pct:+.1f}%{brk}"
+                f"{idx}. {r.symbol} ({r.sector}) — {r.score}/100 | Close {r.close} | RS126 {rs_txt}{brk}"
             )
         if rep.sector_strength:
             lines.append("\nSECTOR STRENGTH:")
@@ -240,7 +242,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         if not await _guard(update, "/scan", cfg, limiter):
             return
         swing_cfg = cfg.strategies.get("engines", {}).get("swing_breakout_v1", {})
-        regime_info, cands = run_swing_scan(cfg.db_path, strategy_cfg=swing_cfg, persist_signals=True)
+        regime_info, cands = run_swing_scan(cfg.db_path, strategy_cfg=swing_cfg, holidays=cfg.holidays, persist_signals=(not cfg.read_only_mode))
         rep = run_momentum_ranker(cfg.db_path)
         val_cnt = sum(1 for c in cands if c.status == "VALIDATED")
         top_names = ", ".join(r.symbol for r in rep.top_momentum[:5]) or "None"
@@ -329,7 +331,8 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         if data in dispatch:
             await dispatch[data](update, context)
         elif data.startswith("planned:"):
-            await query.message.reply_text("This module is scheduled for v0.4+.")
+            if await _guard(update, f"cb:{data}", cfg, limiter):
+                await query.message.reply_text("This module is scheduled for v0.4+.")
 
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("help", help_cmd))

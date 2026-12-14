@@ -1,21 +1,23 @@
-"""Engine 1: Cash Swing Breakout & Relative Strength Scanner."""
+"""Engine 1: Cash Swing Breakout & Relative Strength Scanner (Audited v0.3.1)."""
 
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from iqts.data.calendar import IST, latest_expected_trading_date
 from iqts.data.reader import load_daily_series
 from iqts.database.connection import get_connection, transaction
 from iqts.engines.regime import RegimeAssessment, assess_market_regime
 from iqts.indicators.technical import (
     atr,
+    date_aligned_relative_strength,
     ema,
     prior_donchian_high,
-    relative_strength_excess,
     relative_volume,
 )
 from iqts.universe.security_master import list_instruments, resolve_symbol
@@ -33,7 +35,7 @@ class SwingCandidate:
     score: int
     classification: str
     data_quality_score: int
-    rs_126_pct: float
+    rs_126_pct: float | None
     rel_volume: float
     regime: str
     status: str
@@ -66,7 +68,7 @@ def _ensure_strategy_row(db_path: Path, strategy_id: str, cfg_dict: dict[str, An
             (
                 strategy_id,
                 "Swing Breakout & RS",
-                "1.0.0",
+                "1.1.0",
                 "SWING",
                 "PAPER_ELIGIBLE",
                 json.dumps(cfg_dict),
@@ -75,27 +77,36 @@ def _ensure_strategy_row(db_path: Path, strategy_id: str, cfg_dict: dict[str, An
         )
 
 
-def _next_signal_id(db_path: Path) -> str:
+def _generate_signal_id() -> str:
     today_str = datetime.now(timezone.utc).strftime("%Y%m%d")
-    prefix = f"IQTS-{today_str}-"
+    return f"IQTS-{today_str}-{uuid.uuid4().hex[:8].upper()}"
+
+
+def _already_recorded(db_path: Path, symbol: str, strategy_id: str, data_ts: str) -> bool:
     conn = get_connection(db_path)
     try:
         row = conn.execute(
-            "SELECT COUNT(*) FROM signals WHERE signal_id LIKE ?;",
-            (f"{prefix}%",),
+            """
+            SELECT 1 FROM signals
+            WHERE symbol = ? AND strategy_id = ? AND data_timestamp_utc = ?
+            LIMIT 1;
+            """,
+            (symbol, strategy_id, data_ts),
         ).fetchone()
-        seq = int(row[0]) + 1
     finally:
         conn.close()
-    return f"{prefix}{seq:05d}"
+    return row is not None
 
 
 def run_swing_scan(
     db_path: Path,
     strategy_cfg: dict[str, Any] | None = None,
+    holidays: dict[str, str] | None = None,
     persist_signals: bool = True,
+    allow_demo: bool = False,
+    reference_dt: datetime | None = None,
 ) -> tuple[RegimeAssessment, list[SwingCandidate]]:
-    """Run the Swing Breakout + 126d Relative Strength scanner across the liquid universe."""
+    """Run the audited Swing Breakout + Date-Aligned 126d Relative Strength scanner."""
     scfg = strategy_cfg or {}
     benchmark_sym = str(scfg.get("benchmark", "NIFTY50"))
     ema_fast_p = int(scfg.get("ema_fast", 50))
@@ -107,10 +118,16 @@ def run_swing_scan(
     vol_mult = float(scfg.get("volume_multiplier", 1.5))
     rs_days = int(scfg.get("rs_lookback_days", 126))
     min_score = int(scfg.get("min_score", 70))
+    max_staleness_days = int(scfg.get("max_staleness_days", 3))
 
-    regime_info = assess_market_regime(db_path, benchmark_symbol=benchmark_sym)
+    regime_info = assess_market_regime(db_path, benchmark_symbol=benchmark_sym, allow_demo=allow_demo)
     bench_inst = resolve_symbol(db_path, benchmark_sym)
-    bench_series = load_daily_series(db_path, bench_inst.instrument_id, limit=260) if bench_inst else None
+    bench_series = (
+        load_daily_series(db_path, bench_inst.instrument_id, limit=260, allow_demo=allow_demo)
+        if bench_inst
+        else None
+    )
+    expected_td = latest_expected_trading_date(ref_dt=reference_dt, holidays=holidays)
 
     if persist_signals:
         _ensure_strategy_row(db_path, "swing_breakout_v1", scfg)
@@ -119,7 +136,7 @@ def run_swing_scan(
     for inst in list_instruments(db_path, liquid_only=True):
         if inst.instrument_type == "INDEX":
             continue
-        series = load_daily_series(db_path, inst.instrument_id, limit=260)
+        series = load_daily_series(db_path, inst.instrument_id, limit=260, allow_demo=allow_demo)
         if series is None or len(series.closes) < max(ema_slow_p, rs_days + 1):
             continue
 
@@ -129,8 +146,15 @@ def run_swing_scan(
         prev_20_hi = prior_donchian_high(series.highs, breakout_p)
         atr14 = atr(series.highs, series.lows, series.closes, atr_p)
         rvol = relative_volume(series.volumes, breakout_p)
+
         rs_excess = (
-            relative_strength_excess(series.closes, bench_series.closes, rs_days)
+            date_aligned_relative_strength(
+                series.timestamps_utc,
+                series.closes,
+                bench_series.timestamps_utc,
+                bench_series.closes,
+                rs_days,
+            )
             if bench_series is not None
             else None
         )
@@ -145,18 +169,23 @@ def run_swing_scan(
             continue
         target = round(c + rr_ratio * risk_share, 2)
 
-        # 100-point Signal Quality Score (Section 5.5)
+        # Freshness check
+        latest_bar_date = datetime.fromisoformat(series.timestamps_utc[-1]).astimezone(IST).date()
+        is_fresh = (expected_td - latest_bar_date).days <= max_staleness_days
+
+        # 100-point Signal Quality Score (no unconditional 3R bonus)
         score = 0
         if regime_info.regime == "BULLISH":
             score += 15
         elif regime_info.regime == "SIDEWAYS":
             score += 7
 
-        rs_pct = round((rs_excess or 0.0) * 100.0, 2)
-        if rs_excess is not None and rs_excess > 0.05:
-            score += 20
-        elif rs_excess is not None and rs_excess > 0:
-            score += 12
+        rs_pct = round(rs_excess * 100.0, 2) if rs_excess is not None else None
+        if rs_excess is not None:
+            if rs_excess > 0.05:
+                score += 20
+            elif rs_excess > 0:
+                score += 12
 
         if c > e50 and e50 > e200:
             score += 20
@@ -172,13 +201,25 @@ def run_swing_scan(
         elif rvol >= 1.1:
             score += 5
 
-        score += 10  # 3R setup
+        # Volatility / stop-distance quality (10 pts max, replaces unconditional 3R points)
+        atr_pct = (atr14 / c) * 100.0 if c > 0 else 99.0
+        if 1.0 <= atr_pct <= 4.5:
+            score += 10
+        elif atr_pct <= 6.5:
+            score += 5
+
         if series.min_quality_score >= 90:
             score += 10
         elif series.min_quality_score >= 70:
             score += 5
 
         reasons: list[str] = []
+        if not is_fresh:
+            reasons.append("STALE_DATA")
+        if rs_excess is None:
+            reasons.append("BENCHMARK_RS_UNAVAILABLE")
+        elif rs_excess <= 0:
+            reasons.append("NEGATIVE_RELATIVE_STRENGTH")
         if regime_info.regime not in {"BULLISH", "SIDEWAYS"}:
             reasons.append(f"REGIME_{regime_info.regime}")
         if not (c > e50 and e50 > e200):
@@ -194,7 +235,7 @@ def run_swing_scan(
 
         status = "VALIDATED" if not reasons else "REJECTED"
         rejection_reason = ", ".join(reasons) if reasons else None
-        sig_id = _next_signal_id(db_path) if persist_signals else f"DRY-{inst.instrument_id}"
+        sig_id = _generate_signal_id() if persist_signals else f"DRY-{inst.instrument_id}"
 
         cand = SwingCandidate(
             signal_id=sig_id,
@@ -217,7 +258,9 @@ def run_swing_scan(
         )
         candidates.append(cand)
 
-        if persist_signals:
+        if persist_signals and not _already_recorded(
+            db_path, cand.symbol, "swing_breakout_v1", cand.data_timestamp_utc
+        ):
             now_utc = datetime.now(timezone.utc).isoformat()
             with transaction(db_path) as conn:
                 conn.execute(
@@ -245,7 +288,7 @@ def run_swing_scan(
                         cand.status,
                         cand.rejection_reason,
                         cand.data_timestamp_utc,
-                        "1.0.0",
+                        "1.1.0",
                         now_utc,
                     ),
                 )
@@ -254,7 +297,7 @@ def run_swing_scan(
                     INSERT INTO signal_events (signal_id, from_status, to_status, note, created_at_utc)
                     VALUES (?, ?, ?, ?, ?);
                     """,
-                    (cand.signal_id, "DETECTED", cand.status, cand.rejection_reason or "Passed v0.3 checks", now_utc),
+                    (cand.signal_id, "DETECTED", cand.status, cand.rejection_reason or "Passed v0.3.1 checks", now_utc),
                 )
 
     candidates.sort(key=lambda x: (x.status == "VALIDATED", x.score), reverse=True)

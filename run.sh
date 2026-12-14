@@ -23,5 +23,5 @@ if command -v termux-wake-lock >/dev/null 2>&1; then
   echo "[+] Termux wake-lock acquired."
 fi
 
-echo "[+] Starting IQTS Telegram Quant Assistant v0.2.1..."
-exec python3 main.py
+echo "[+] Starting IQTS Telegram Quant Assistant v0.3.1..."
+python3 main.py

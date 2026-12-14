@@ -134,3 +134,31 @@ def realized_volatility_annualized(closes: Sequence[float], lookback: int = 20) 
     mean_r = sum(rets) / len(rets)
     var = sum((r - mean_r) ** 2 for r in rets) / max(1, len(rets) - 1)
     return math.sqrt(var) * math.sqrt(252.0) * 100.0
+
+
+
+def date_aligned_relative_strength(
+    stock_dates: Sequence[str],
+    stock_closes: Sequence[float],
+    benchmark_dates: Sequence[str],
+    benchmark_closes: Sequence[float],
+    lookback: int = 126,
+) -> float | None:
+    """Compute R_stock - R_benchmark strictly over matching trading dates."""
+    if lookback <= 0 or len(stock_dates) != len(stock_closes) or len(benchmark_dates) != len(benchmark_closes):
+        return None
+    bench_map = {d[:10]: c for d, c in zip(benchmark_dates, benchmark_closes)}
+    aligned_stock: list[float] = []
+    aligned_bench: list[float] = []
+    for d, c in zip(stock_dates, stock_closes):
+        key = d[:10]
+        if key in bench_map:
+            aligned_stock.append(c)
+            aligned_bench.append(bench_map[key])
+    if len(aligned_stock) <= lookback:
+        return None
+    s0, s1 = aligned_stock[-(lookback + 1)], aligned_stock[-1]
+    b0, b1 = aligned_bench[-(lookback + 1)], aligned_bench[-1]
+    if s0 <= 0.0 or b0 <= 0.0:
+        return None
+    return ((s1 / s0) - 1.0) - ((b1 / b0) - 1.0)

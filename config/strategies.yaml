@@ -13,25 +13,26 @@ engines:
     reward_risk_ratio: 3.0
     volume_multiplier: 1.5
     min_score: 70
-  intraday_orb_v1:
-    enabled: true
-    mode: "RESEARCH_ONLY"
-    timeframes: ["5m", "15m"]
+    max_staleness_days: 3
   momentum_ranker_v1:
     enabled: true
     mode: "RESEARCH_ONLY"
-  options_analytics_v1:
-    enabled: true
-    mode: "RESEARCH_ONLY"
-  futures_analytics_v1:
-    enabled: true
-    mode: "RESEARCH_ONLY"
-  news_intelligence_v1:
-    enabled: true
-    mode: "RESEARCH_ONLY"
-  fundamental_lynch_v1:
-    enabled: true
-    mode: "RESEARCH_ONLY"
   portfolio_manager_v1:
-    enabled: true
-    mode: "ACTIVE_CONTROL"
+    enabled: false
+    mode: "PLANNED_V04"
+  intraday_orb_v1:
+    enabled: false
+    mode: "PLANNED_V05"
+    timeframes: ["5m", "15m"]
+  fundamental_lynch_v1:
+    enabled: false
+    mode: "PLANNED_V06"
+  news_intelligence_v1:
+    enabled: false
+    mode: "PLANNED_V06"
+  options_analytics_v1:
+    enabled: false
+    mode: "PLANNED_V07"
+  futures_analytics_v1:
+    enabled: false
+    mode: "PLANNED_V07"

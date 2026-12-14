@@ -54,11 +54,12 @@ class TestEngines(unittest.TestCase):
             db_path = Path(tmp) / "iqts.db"
             self._populate_db(db_path, cfg)
 
-            regime = assess_market_regime(db_path)
+            regime = assess_market_regime(db_path, allow_demo=True)
             self.assertEqual(regime.regime, "BULLISH")
 
             swing_cfg = cfg.strategies.get("engines", {}).get("swing_breakout_v1", {})
-            reg, cands = run_swing_scan(db_path, strategy_cfg=swing_cfg, persist_signals=True)
+            ref_dt = datetime(2026, 12, 11, 16, 0, tzinfo=timezone.utc)
+            reg, cands = run_swing_scan(db_path, strategy_cfg=swing_cfg, persist_signals=True, allow_demo=True, reference_dt=ref_dt)
             self.assertEqual(reg.regime, "BULLISH")
             validated = [c for c in cands if c.status == "VALIDATED"]
             self.assertGreaterEqual(len(validated), 1)
@@ -73,7 +74,7 @@ class TestEngines(unittest.TestCase):
             self.assertEqual(sig_count, len(cands))
             self.assertEqual(evt_count, len(cands))
 
-            rep = run_momentum_ranker(db_path)
+            rep = run_momentum_ranker(db_path, allow_demo=True)
             self.assertGreaterEqual(len(rep.top_momentum), 1)
             self.assertGreaterEqual(len(rep.sector_strength), 1)
 

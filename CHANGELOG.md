@@ -1,11 +1,9 @@
 # Changelog
 
-## [0.3.0] - 2026-12-14
-### Added
-- Pure-Python technical indicator library (`iqts.indicators.technical`): `sma`, `ema`, `rsi`, `atr`, `prior_donchian_high`, `relative_volume`, `period_return`, `relative_strength_excess`, `realized_volatility_annualized`.
-- Validated daily bar reader (`iqts.data.reader`) enforcing strict `ADJUSTED`/`UNADJUSTED` separation.
-- Market-Regime Detection Engine (`iqts.engines.regime`) classifying `BULLISH`, `BEARISH`, `SIDEWAYS`, `HIGH_VOLATILITY`, and `INSUFFICIENT_DATA`.
-- Engine 1: Cash Swing Breakout & 126d Relative Strength scanner (`iqts.engines.swing`) with 2x ATR14 stop-loss, 3R target, 100-point quality score, and SQLite `signals` + `signal_events` persistence.
-- Engine 3: 100-point Momentum & Breakout universe ranker (`iqts.engines.momentum`) with sector strength ranking.
-- Telegram commands `/regime`, `/swing`, `/momentum`, `/top10`, and `/scan`.
-- Synthetic demo loader (`scripts/load_sample_data.py`) for immediate scanner testing.
+## [0.3.1] - 2026-12-14
+### Fixed (Audited Remediation)
+- **Demo Data Isolation**: `scripts/load_sample_data.py` now writes to `iqts_demo.db`; production `load_daily_series()` excludes `synthetic_demo` bars unless `allow_demo=True`.
+- **Date-Aligned Relative Strength**: Added `date_aligned_relative_strength()` and enforced `BENCHMARK_RS_UNAVAILABLE` rejection in `swing.py` and `None` (`N/A`) in `momentum.py` when benchmark data is missing.
+- **Freshness Gate & Signal Deduplication**: Added `STALE_DATA` rejection in `swing.py`, UUID-based signal IDs, same-candle duplicate suppression, and `Provider`/`Bar` metadata in `/swing` alerts.
+- **Scoring & Config Honesty**: Replaced unconditional `+10` 3R points with ATR% volatility/stop feasibility scoring; set unimplemented v0.5+ engines to `enabled: false` in `config/strategies.yaml`.
+- **Security & Termux**: Enforced `persist_signals=(not cfg.read_only_mode)`, guarded all callbacks, fixed `run.sh` wake-lock trap (`exec` removed), and bundled `scripts/fetch_real_data.py`.

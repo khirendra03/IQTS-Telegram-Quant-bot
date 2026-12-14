@@ -1,4 +1,4 @@
-"""Engine 3: 100-Point Momentum & Breakout Universe Ranker."""
+"""Engine 3: 100-Point Momentum & Breakout Universe Ranker (Audited v0.3.1)."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from pathlib import Path
 from iqts.data.reader import load_daily_series
 from iqts.indicators.technical import (
     atr,
+    date_aligned_relative_strength,
     ema,
     period_return,
     prior_donchian_high,
-    relative_strength_excess,
     relative_volume,
     rsi,
 )
@@ -27,10 +27,11 @@ class MomentumRankRow:
     score: int
     ret_50d_pct: float
     ret_126d_pct: float
-    rs_126_pct: float
+    rs_126_pct: float | None
     rsi14: float
     is_breakout: bool
     losing_momentum: bool
+    provider: str
 
 
 @dataclass(frozen=True)
@@ -39,15 +40,22 @@ class MomentumReport:
     top_breakouts: list[MomentumRankRow]
     losing_momentum: list[MomentumRankRow]
     sector_strength: list[tuple[str, float, int]]
+    benchmark_available: bool
 
 
 def run_momentum_ranker(
     db_path: Path,
     benchmark_symbol: str = "NIFTY50",
+    allow_demo: bool = False,
 ) -> MomentumReport:
-    """Rank active liquid stocks using the Section 3 Engine 3 100-point model."""
+    """Rank active liquid stocks without substituting absolute returns for missing RS."""
     bench_inst = resolve_symbol(db_path, benchmark_symbol)
-    bench_series = load_daily_series(db_path, bench_inst.instrument_id, limit=260) if bench_inst else None
+    bench_series = (
+        load_daily_series(db_path, bench_inst.instrument_id, limit=260, allow_demo=allow_demo)
+        if bench_inst
+        else None
+    )
+    bench_ok = bench_series is not None and len(bench_series.closes) >= 127
 
     rows: list[MomentumRankRow] = []
     sector_scores: dict[str, list[int]] = defaultdict(list)
@@ -55,7 +63,7 @@ def run_momentum_ranker(
     for inst in list_instruments(db_path, liquid_only=True):
         if inst.instrument_type == "INDEX":
             continue
-        s = load_daily_series(db_path, inst.instrument_id, limit=260)
+        s = load_daily_series(db_path, inst.instrument_id, limit=260, allow_demo=allow_demo)
         if s is None or len(s.closes) < 200:
             continue
 
@@ -69,10 +77,17 @@ def run_momentum_ranker(
         atr14 = atr(s.highs, s.lows, s.closes, 14)
         prev_20_hi = prior_donchian_high(s.highs, 20)
         rvol = relative_volume(s.volumes, 20)
+
         rs_ex = (
-            relative_strength_excess(s.closes, bench_series.closes, 126)
+            date_aligned_relative_strength(
+                s.timestamps_utc,
+                s.closes,
+                bench_series.timestamps_utc,
+                bench_series.closes,
+                126,
+            )
             if bench_series is not None
-            else r126
+            else None
         )
 
         if None in (e20, e50, e200, r50, r126, rsi14, atr14, prev_20_hi, rvol):
@@ -83,7 +98,6 @@ def run_momentum_ranker(
         assert atr14 is not None and prev_20_hi is not None and rvol is not None
 
         score = 0
-        # 1. Relative strength (25)
         if rs_ex is not None:
             if rs_ex >= 0.15:
                 score += 25
@@ -92,13 +106,11 @@ def run_momentum_ranker(
             elif rs_ex > 0:
                 score += 10
 
-        # 2. Medium-term momentum (20)
         if r50 > 0.10 and r126 > 0.15:
             score += 20
         elif r50 > 0 and r126 > 0:
             score += 12
 
-        # 3. Trend strength EMA20/50/200 (20)
         if c > e20 > e50 > e200:
             score += 20
         elif c > e50 > e200:
@@ -106,7 +118,6 @@ def run_momentum_ranker(
         elif c > e200:
             score += 7
 
-        # 4. Breakout confirmation (15)
         is_brk = c > prev_20_hi
         hi_52w = max(s.highs[-252:]) if len(s.highs) >= 252 else max(s.highs)
         near_52w = (c / hi_52w) >= 0.92 if hi_52w > 0 else False
@@ -115,13 +126,11 @@ def run_momentum_ranker(
         elif near_52w:
             score += 8
 
-        # 5. Volume expansion (10)
         if rvol >= 1.5:
             score += 10
         elif rvol >= 1.1:
             score += 5
 
-        # 6. Volatility quality ATR% (10)
         atr_pct = (atr14 / c) * 100.0 if c > 0 else 99.0
         if 1.0 <= atr_pct <= 4.0:
             score += 10
@@ -136,10 +145,11 @@ def run_momentum_ranker(
             score=score,
             ret_50d_pct=round(r50 * 100.0, 2),
             ret_126d_pct=round(r126 * 100.0, 2),
-            rs_126_pct=round((rs_ex or 0.0) * 100.0, 2),
+            rs_126_pct=round(rs_ex * 100.0, 2) if rs_ex is not None else None,
             rsi14=round(rsi14, 1),
             is_breakout=is_brk,
             losing_momentum=losing,
+            provider=s.provider,
         )
         rows.append(row)
         sector_scores[s.sector].append(score)
@@ -157,4 +167,5 @@ def run_momentum_ranker(
         top_breakouts=top_brk,
         losing_momentum=losing_list,
         sector_strength=sec_rank,
+        benchmark_available=bench_ok,
     )

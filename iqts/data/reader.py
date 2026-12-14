@@ -1,4 +1,4 @@
-"""Read validated OHLCV series from SQLite market_bars without mixing adjustment modes."""
+"""Read validated OHLCV series from SQLite market_bars with demo-data isolation."""
 
 from __future__ import annotations
 
@@ -29,8 +29,9 @@ def load_daily_series(
     instrument_id: str,
     adjustment_status: str = "ADJUSTED",
     limit: int = 300,
+    allow_demo: bool = False,
 ) -> BarSeries | None:
-    """Load chronological daily bars for a single instrument."""
+    """Load chronological daily bars; excludes synthetic_demo unless allow_demo=True."""
     conn = get_connection(db_path)
     try:
         sym_row = conn.execute(
@@ -40,11 +41,12 @@ def load_daily_series(
         if not sym_row:
             return None
 
+        demo_clause = "" if allow_demo else "AND provider != 'synthetic_demo'"
         rows = conn.execute(
-            """
+            f"""
             SELECT market_timestamp_utc, open, high, low, close, volume, data_quality_score, provider
             FROM market_bars
-            WHERE instrument_id = ? AND timeframe = '1d' AND adjustment_status = ?
+            WHERE instrument_id = ? AND timeframe = '1d' AND adjustment_status = ? {demo_clause}
             ORDER BY market_timestamp_utc DESC
             LIMIT ?;
             """,

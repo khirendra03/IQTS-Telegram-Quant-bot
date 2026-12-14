@@ -63,12 +63,13 @@ def generate_synthetic_bars(
 
 def main() -> None:
     cfg = load_config(require_token=False)
-    run_migrations(cfg.db_path)
-    seed_universe_from_config(cfg.db_path, cfg.seed_universe)
+    demo_db = cfg.db_path.parent / "iqts_demo.db"
+    run_migrations(demo_db)
+    seed_universe_from_config(demo_db, cfg.seed_universe)
     now_utc = datetime.now(timezone.utc).isoformat()
 
     total_bars = 0
-    for idx, inst in enumerate(list_instruments(cfg.db_path, liquid_only=True)):
+    for idx, inst in enumerate(list_instruments(demo_db, liquid_only=True)):
         drift = 0.0018 if inst.instrument_type == "INDEX" else (0.0025 if idx % 2 == 0 else -0.0005)
         brk = inst.instrument_type != "INDEX" and idx % 2 == 0
         bars = generate_synthetic_bars(
@@ -80,7 +81,7 @@ def main() -> None:
             holidays=cfg.holidays,
         )
         rep = validate_bars(bars, holidays=cfg.holidays)
-        with transaction(cfg.db_path) as conn:
+        with transaction(demo_db) as conn:
             for b in rep.valid_bars:
                 conn.execute(
                     """
@@ -100,7 +101,7 @@ def main() -> None:
                     ),
                 )
         total_bars += len(rep.valid_bars)
-    print(f"Loaded {total_bars} synthetic demo bars into {cfg.db_path}")
+    print(f"Loaded {total_bars} synthetic demo bars into {demo_db}")
 
 
 if __name__ == "__main__":
