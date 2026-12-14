@@ -1,4 +1,4 @@
-# IQTS Telegram Quant Assistant (v0.2.1)
+# IQTS Telegram Quant Assistant (v0.3.0)
 
 Termux-first quantitative research and paper-trading platform for Indian markets (NSE/BSE), controlled via a private Telegram bot.
 
@@ -7,9 +7,14 @@ Termux-first quantitative research and paper-trading platform for Indian markets
 ```bash
 bash install.sh
 nano .env   # Set TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS
+# Optional: load synthetic demo data to test /regime, /swing, /momentum right away:
+python3 scripts/load_sample_data.py
 bash scripts/run_supervised.sh
 ```
 
-## v0.2.1 Scope
-- **Implemented**: Termux foundation + supervised runner + rate limiting + backup rotation + heartbeat watchdog + canonical NSE/BSE Security Master (`symbols`) + IST exchange calendar + OHLCV Data-Quality Engine + CSV OHLCV importer + `/calendar` and `/universe` Telegram commands.
-- **Planned (v0.3+)**: Indicator library & Swing/Momentum scanners (`v0.3`), Risk & Paper Broker (`v0.4`), remaining research engines (`v0.5-v0.7`), Backtesting (`v0.8`).
+## v0.3.0 Commands
+- `/status` — System health, heartbeat, data freshness, and signal counts
+- `/regime` — Nifty 50 market regime, EMA200, breadth, and volatility
+- `/swing` — Cash Swing Breakout + 126d Relative Strength scanner
+- `/momentum` / `/top10` — 100-point Momentum & Sector Strength ranking
+- `/scan` — Combined regime, swing, and momentum summary

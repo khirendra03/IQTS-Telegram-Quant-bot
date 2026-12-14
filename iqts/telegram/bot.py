@@ -1,11 +1,10 @@
-"""Private Telegram bot interface for IQTS v0.2."""
+"""Private Telegram bot interface for IQTS v0.3."""
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime
 from pathlib import Path
-from iqts.data.calendar import IST
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -19,9 +18,12 @@ from telegram.ext import (
 from iqts.core.config import IQTSConfig
 from iqts.core.heartbeat import get_heartbeat_status, record_heartbeat
 from iqts.core.logging import read_recent_errors
-from iqts.data.calendar import is_market_open, latest_expected_trading_date, next_trading_date
+from iqts.data.calendar import IST, is_market_open, latest_expected_trading_date, next_trading_date
 from iqts.database.backup import create_backup
 from iqts.database.connection import get_connection
+from iqts.engines.momentum import run_momentum_ranker
+from iqts.engines.regime import assess_market_regime
+from iqts.engines.swing import run_swing_scan
 from iqts.security.auth import UserRateLimiter, is_command_allowed, record_audit_event
 from iqts.universe.security_master import list_instruments
 
@@ -32,29 +34,30 @@ def build_main_menu() -> InlineKeyboardMarkup:
     keyboard = [
         [
             InlineKeyboardButton("System Health", callback_data="menu:status"),
+            InlineKeyboardButton("Market Regime", callback_data="menu:regime"),
+        ],
+        [
+            InlineKeyboardButton("Swing Scanner", callback_data="menu:swing"),
+            InlineKeyboardButton("Top 10 Momentum", callback_data="menu:top10"),
+        ],
+        [
             InlineKeyboardButton("Market Calendar", callback_data="menu:calendar"),
-        ],
-        [
             InlineKeyboardButton("Universe Master", callback_data="menu:universe"),
+        ],
+        [
             InlineKeyboardButton("Backup DB", callback_data="menu:backup"),
-        ],
-        [
-            InlineKeyboardButton("Swing Scanner (v0.3)", callback_data="planned:swing"),
             InlineKeyboardButton("Portfolio (v0.4)", callback_data="planned:portfolio"),
-        ],
-        [
-            InlineKeyboardButton("Recent Logs", callback_data="menu:logs"),
-            InlineKeyboardButton("Settings", callback_data="menu:settings"),
         ],
     ]
     return InlineKeyboardMarkup(keyboard)
 
 
 def format_status_dashboard(cfg: IQTSConfig) -> str:
-    """Build the Section 13.4 operational health dashboard with live v0.2 data stats."""
+    """Build the Section 13.4 operational health dashboard with live v0.3 stats."""
     db_status = "HEALTHY" if cfg.db_path.exists() else "NOT_INITIALIZED"
     symbol_count = 0
     bar_count = 0
+    signal_count = 0
     latest_bar = "None"
     hb_status, _ = get_heartbeat_status(cfg.db_path)
 
@@ -63,6 +66,7 @@ def format_status_dashboard(cfg: IQTSConfig) -> str:
             conn = get_connection(cfg.db_path)
             symbol_count = int(conn.execute("SELECT COUNT(*) FROM symbols;").fetchone()[0])
             bar_count = int(conn.execute("SELECT COUNT(*) FROM market_bars;").fetchone()[0])
+            signal_count = int(conn.execute("SELECT COUNT(*) FROM signals;").fetchone()[0])
             row = conn.execute(
                 "SELECT MAX(market_timestamp_utc) AS mx FROM market_bars;"
             ).fetchone()
@@ -85,6 +89,7 @@ def format_status_dashboard(cfg: IQTSConfig) -> str:
         tz = IST
     now_ist = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S IST")
     data_status = "READY" if bar_count > 0 else "IMPORT_REQUIRED"
+    engine_status = "READY" if bar_count > 0 else "DATA_REQUIRED"
 
     return (
         f"IQTS SYSTEM HEALTH (v{cfg.version})\n"
@@ -94,7 +99,7 @@ def format_status_dashboard(cfg: IQTSConfig) -> str:
         f"Database: {db_status}\n"
         f"Security Master: {symbol_count} symbols\n"
         f"Market Data: {data_status} ({bar_count} bars, latest: {latest_bar})\n"
-        f"Swing Engine: PLANNED (v0.3)\n"
+        f"Swing & Momentum Engines: {engine_status} ({signal_count} signals)\n"
         f"Paper Broker: PLANNED (v0.4)\n"
         f"Live Execution: DISABLED\n"
         f"Read-Only Mode: {'ON' if cfg.read_only_mode else 'OFF'}\n"
@@ -148,7 +153,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             return
         await update.effective_message.reply_text(
             f"Welcome to {cfg.app_name} (v{cfg.version}).\n"
-            "Live execution is DISABLED. Market data & foundation modules are active.",
+            "Live execution is DISABLED. Swing & Momentum scanners are active.",
             reply_markup=build_main_menu(),
         )
 
@@ -156,21 +161,95 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         if not await _guard(update, "/help", cfg, limiter):
             return
         await update.effective_message.reply_text(
-            "Available v0.2 Commands:\n"
+            "Available v0.3 Commands:\n"
             "/start - Main menu\n"
             "/status - System health & data freshness\n"
+            "/regime - Nifty 50 market regime & breadth\n"
+            "/swing - Run Swing Breakout + RS scanner\n"
+            "/momentum - Momentum & sector ranking\n"
+            "/top10 - Top 10 momentum stocks\n"
+            "/scan - Run regime + swing + momentum\n"
             "/calendar - NSE/BSE session & next trading day\n"
             "/universe - Security Master summary\n"
-            "/settings - Active capital & safety configuration\n"
+            "/settings - Active capital & safety policy\n"
             "/logs - Recent warnings and errors\n"
-            "/backup - Create SQLite backup with SHA-256\n"
-            "/help - Show this help"
+            "/backup - Create SQLite backup with SHA-256"
         )
 
     async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/status", cfg, limiter):
             return
         await update.effective_message.reply_text(format_status_dashboard(cfg))
+
+    async def regime_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/regime", cfg, limiter):
+            return
+        r = assess_market_regime(cfg.db_path)
+        await update.effective_message.reply_text(
+            f"MARKET REGIME: {r.regime}\n"
+            f"Benchmark ({r.benchmark_symbol}): {r.benchmark_close} vs EMA200 {r.benchmark_ema200}\n"
+            f"Breadth (>EMA50): {r.breadth_above_ema50_pct}%\n"
+            f"20d Realized Vol: {r.realized_vol_20d_pct}%\n"
+            f"Reason: {r.reason}"
+        )
+
+    async def swing_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/swing", cfg, limiter):
+            return
+        swing_cfg = cfg.strategies.get("engines", {}).get("swing_breakout_v1", {})
+        regime_info, cands = run_swing_scan(cfg.db_path, strategy_cfg=swing_cfg, persist_signals=True)
+        validated = [c for c in cands if c.status == "VALIDATED"]
+        if not validated:
+            await update.effective_message.reply_text(
+                f"IQTS SWING SCAN (Regime: {regime_info.regime})\n"
+                f"Evaluated {len(cands)} liquid stocks. No VALIDATED swing breakouts right now."
+            )
+            return
+
+        lines = [f"IQTS SWING SIGNALS ({len(validated)} validated, Regime: {regime_info.regime}):"]
+        for c in validated[:5]:
+            lines.append(
+                f"\n[{c.signal_id}] {c.symbol} ({c.exchange}) — {c.score}/100 ({c.classification})\n"
+                f"Entry: INR {c.entry} | SL: INR {c.stop_loss} | Target (3R): INR {c.target}\n"
+                f"RS126: {c.rs_126_pct:+.2f}% | RelVol: {c.rel_volume}x | DQ: {c.data_quality_score}/100"
+            )
+        await update.effective_message.reply_text("\n".join(lines))
+
+    async def momentum_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/momentum", cfg, limiter):
+            return
+        rep = run_momentum_ranker(cfg.db_path)
+        if not rep.top_momentum:
+            await update.effective_message.reply_text(
+                "Insufficient bar history (>=200 daily bars required). Import data first."
+            )
+            return
+        lines = ["TOP 10 MOMENTUM STOCKS (100-pt Model):"]
+        for idx, r in enumerate(rep.top_momentum, start=1):
+            brk = " [BRK]" if r.is_breakout else ""
+            lines.append(
+                f"{idx}. {r.symbol} ({r.sector}) — {r.score}/100 | Close {r.close} | RS126 {r.rs_126_pct:+.1f}%{brk}"
+            )
+        if rep.sector_strength:
+            lines.append("\nSECTOR STRENGTH:")
+            for sec, avg_s, cnt in rep.sector_strength[:5]:
+                lines.append(f"- {sec}: {avg_s}/100 ({cnt} stocks)")
+        await update.effective_message.reply_text("\n".join(lines))
+
+    async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/scan", cfg, limiter):
+            return
+        swing_cfg = cfg.strategies.get("engines", {}).get("swing_breakout_v1", {})
+        regime_info, cands = run_swing_scan(cfg.db_path, strategy_cfg=swing_cfg, persist_signals=True)
+        rep = run_momentum_ranker(cfg.db_path)
+        val_cnt = sum(1 for c in cands if c.status == "VALIDATED")
+        top_names = ", ".join(r.symbol for r in rep.top_momentum[:5]) or "None"
+        await update.effective_message.reply_text(
+            f"IQTS FULL SCAN SUMMARY\n"
+            f"Regime: {regime_info.regime}\n"
+            f"Swing Validated: {val_cnt} / {len(cands)} evaluated\n"
+            f"Top 5 Momentum: {top_names}"
+        )
 
     async def calendar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/calendar", cfg, limiter):
@@ -238,26 +317,29 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             return
         await query.answer()
         data = query.data or ""
-        if data == "menu:status":
-            if await _guard(update, "/status", cfg, limiter):
-                await query.message.reply_text(format_status_dashboard(cfg))
-        elif data == "menu:calendar":
-            await calendar_cmd(update, context)
-        elif data == "menu:universe":
-            await universe_cmd(update, context)
-        elif data == "menu:backup":
-            await backup_cmd(update, context)
-        elif data == "menu:logs":
-            await logs_cmd(update, context)
-        elif data == "menu:settings":
-            await settings_cmd(update, context)
+        dispatch = {
+            "menu:status": status_cmd,
+            "menu:regime": regime_cmd,
+            "menu:swing": swing_cmd,
+            "menu:top10": momentum_cmd,
+            "menu:calendar": calendar_cmd,
+            "menu:universe": universe_cmd,
+            "menu:backup": backup_cmd,
+        }
+        if data in dispatch:
+            await dispatch[data](update, context)
         elif data.startswith("planned:"):
-            await query.message.reply_text("This module is scheduled for a future milestone.")
+            await query.message.reply_text("This module is scheduled for v0.4+.")
 
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("status", status_cmd))
     app.add_handler(CommandHandler("health", status_cmd))
+    app.add_handler(CommandHandler("regime", regime_cmd))
+    app.add_handler(CommandHandler("swing", swing_cmd))
+    app.add_handler(CommandHandler("momentum", momentum_cmd))
+    app.add_handler(CommandHandler("top10", momentum_cmd))
+    app.add_handler(CommandHandler("scan", scan_cmd))
     app.add_handler(CommandHandler("calendar", calendar_cmd))
     app.add_handler(CommandHandler("universe", universe_cmd))
     app.add_handler(CommandHandler("settings", settings_cmd))
