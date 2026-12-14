@@ -26,6 +26,9 @@ from iqts.database.connection import get_connection
 from iqts.engines.momentum import run_momentum_ranker
 from iqts.engines.regime import assess_market_regime
 from iqts.engines.intraday import run_intraday_scan
+from iqts.engines.fundamentals import evaluate_fundamentals
+from iqts.engines.master_ranker import run_master_ranker
+from iqts.engines.news import fetch_google_news_rss, get_sentiment_summary
 from iqts.engines.swing import run_swing_scan
 from iqts.execution.paper_broker import execute_paper_buy, execute_paper_sell
 from iqts.portfolio.ledger import get_portfolio_summary, get_recent_journal
@@ -174,7 +177,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             "/portfolio, /positions, /pnl, /risk, /journal\n"
             "/paperbuy SYMBOL [ENTRY SL TARGET]\n"
             "/papersell SYMBOL [QTY]\n"
-            "/calendar, /universe, /settings, /logs, /backup"
+            "/fundamentals, /news, /sentiment, /ranker\n/calendar, /universe, /settings, /logs, /backup"
         )
 
     async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -425,6 +428,66 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         res = execute_paper_sell(cfg.db_path, cfg.risk_policy, sym, exit_px, quantity=qty)
         await update.effective_message.reply_text(res.message)
 
+
+    async def fundamentals_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/fundamentals", cfg, limiter):
+            return
+        args = context.args or []
+        if not args:
+            await update.effective_message.reply_text("Usage: /fundamentals SYMBOL (e.g. /fundamentals RELIANCE)")
+            return
+        ev = evaluate_fundamentals(cfg.db_path, args[0])
+        if not ev:
+            await update.effective_message.reply_text(f"Unknown symbol: {args[0]}")
+            return
+        score_txt = f"{ev.score}/100" if ev.score is not None else "N/A (INSUFFICIENT_DATA)"
+        await update.effective_message.reply_text(
+            f"FUNDAMENTALS: {ev.symbol}\n"
+            f"Status: {ev.status} (Completeness: {ev.data_completeness_pct}%)\n"
+            f"Score: {score_txt}\n"
+            f"Peter Lynch Category: {ev.lynch_category}\n"
+            f"As-of: {ev.as_of_date} | Provider: {ev.provider}"
+        )
+
+    async def news_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/news", cfg, limiter):
+            return
+        query = " ".join(context.args) if context.args else "NSE India stocks"
+        try:
+            items = fetch_google_news_rss(cfg.db_path, query=query)
+        except Exception as exc:
+            await update.effective_message.reply_text(f"News fetch failed: {exc}")
+            return
+        if not items:
+            await update.effective_message.reply_text("No matching news items found.")
+            return
+        lines = [f"IQTS NEWS INTELLIGENCE ({len(items[:5])} latest):"]
+        for it in items[:5]:
+            sym_tag = f"[{it.symbol}] " if it.symbol else ""
+            lines.append(f"- {sym_tag}{it.headline} ({it.sentiment}, {it.category})")
+        await update.effective_message.reply_text("\n".join(lines))
+
+    async def sentiment_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/sentiment", cfg, limiter):
+            return
+        s = get_sentiment_summary(cfg.db_path)
+        await update.effective_message.reply_text(
+            f"NEWS SENTIMENT SUMMARY:\nPositive: {s['POSITIVE']} | Negative: {s['NEGATIVE']} | Neutral: {s['NEUTRAL']}"
+        )
+
+    async def ranker_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/ranker", cfg, limiter):
+            return
+        rows = run_master_ranker(cfg.db_path)
+        if not rows:
+            await update.effective_message.reply_text("No ranked stocks yet. Run /syncdata first.")
+            return
+        lines = ["IQTS MASTER STOCK RANKER:"]
+        for i, r in enumerate(rows[:10], start=1):
+            f_txt = str(r.fundamental_score) if r.fundamental_score is not None else "N/A"
+            lines.append(f"{i}. {r.symbol} — Overall {r.overall_score} (Fund: {f_txt}, Tech: {r.technical_score}, {r.lynch_category})")
+        await update.effective_message.reply_text("\n".join(lines))
+
     async def calendar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/calendar", cfg, limiter):
             return
@@ -533,6 +596,10 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
     app.add_handler(CommandHandler("settings", settings_cmd))
     app.add_handler(CommandHandler("logs", logs_cmd))
     app.add_handler(CommandHandler("backup", backup_cmd))
+    app.add_handler(CommandHandler("fundamentals", fundamentals_cmd))
+    app.add_handler(CommandHandler("news", news_cmd))
+    app.add_handler(CommandHandler("sentiment", sentiment_cmd))
+    app.add_handler(CommandHandler("ranker", ranker_cmd))
     app.add_handler(CallbackQueryHandler(menu_callback))
 
     return app

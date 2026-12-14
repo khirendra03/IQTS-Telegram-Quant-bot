@@ -282,6 +282,48 @@ MIGRATIONS: tuple[Migration, ...] = (
         );
         """,
     ),
+    Migration(
+        version=4,
+        name="004_fundamentals_and_news",
+        sql="""
+        CREATE TABLE IF NOT EXISTS fundamentals (
+            instrument_id TEXT NOT NULL,
+            as_of_date TEXT NOT NULL,
+            revenue_cagr_pct REAL,
+            eps_cagr_pct REAL,
+            roe_pct REAL,
+            roce_pct REAL,
+            operating_margin_pct REAL,
+            debt_to_equity REAL,
+            interest_coverage REAL,
+            ocf_inr REAL,
+            fcf_inr REAL,
+            pe_ratio REAL,
+            pb_ratio REAL,
+            ev_ebitda REAL,
+            earnings_consistency_years INTEGER,
+            dividend_yield_pct REAL,
+            provider TEXT NOT NULL,
+            updated_at_utc TEXT NOT NULL,
+            PRIMARY KEY (instrument_id, as_of_date),
+            FOREIGN KEY (instrument_id) REFERENCES symbols(instrument_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS news_items (
+            news_id TEXT PRIMARY KEY,
+            instrument_id TEXT,
+            symbol TEXT,
+            headline TEXT NOT NULL,
+            source TEXT NOT NULL,
+            published_at_utc TEXT NOT NULL,
+            category TEXT NOT NULL,
+            sentiment TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            source_url TEXT,
+            created_at_utc TEXT NOT NULL
+        );
+        """,
+    ),
 )
 
 

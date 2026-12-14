@@ -30,11 +30,12 @@ engines:
     reward_risk_ratio: 2.0
     cutoff_ist_hhmm: "15:00"
   fundamental_lynch_v1:
-    enabled: false
-    mode: "PLANNED_V06"
+    enabled: true
+    mode: "RESEARCH_ONLY"
+    min_completeness_pct: 60.0
   news_intelligence_v1:
-    enabled: false
-    mode: "PLANNED_V06"
+    enabled: true
+    mode: "RESEARCH_ONLY"
   options_analytics_v1:
     enabled: false
     mode: "PLANNED_V07"

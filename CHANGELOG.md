@@ -1,8 +1,9 @@
 # Changelog
 
-## [0.5.0] - 2026-12-14
+## [0.6.0] - 2026-12-14
 ### Added
-- Intraday indicator library (`iqts.indicators.intraday`): cumulative session `session_vwap` and `opening_range` (09:15–09:30 IST).
-- `load_intraday_series()` in `iqts.data.reader` for `5m`/`15m` bars with demo-data isolation.
-- Engine 2: Intraday ORB & VWAP Research Scanner (`iqts.engines.intraday`) with `NO_NEW_ENTRIES_NEAR_CLOSE` cutoff (`15:00 IST`), ATR stop-loss, and strict `RESEARCH_ONLY` isolation.
-- Telegram `/intraday [5m|15m]` command.
+- SQLite migration `004_fundamentals_and_news`.
+- Engine 7 (`iqts.engines.fundamentals`): 100-pt fundamental scoring, `INSUFFICIENT_DATA` completeness guard (<60%), Peter Lynch classification, and CSV importer.
+- Engine 6 (`iqts.engines.news`): Google News RSS XML parser, deduplication, event classification, and rule-based sentiment (`NO_INDEPENDENT_ORDERS`).
+- IQTS Master Stock Ranker (`iqts.engines.master_ranker`) blending Fundamental (25%) + Technical/Momentum (75%).
+- Telegram commands `/fundamentals`, `/news`, `/sentiment`, and `/ranker`.

@@ -24,7 +24,7 @@ class TestTelegramDashboard(unittest.TestCase):
 
             test_cfg = type(cfg)(**{**cfg.__dict__, "db_path": db_path})
             text = format_status_dashboard(test_cfg)
-            self.assertIn("IQTS SYSTEM HEALTH (v0.5.0)", text)
+            self.assertIn("IQTS SYSTEM HEALTH (v0.6.0)", text)
             self.assertIn("Database: HEALTHY", text)
             self.assertIn("Heartbeat: OK", text)
             self.assertIn("Live Execution: DISABLED", text)
