@@ -463,6 +463,30 @@ MIGRATIONS: tuple[Migration, ...] = (
             ON fo_bhavcopy(symbol, trade_date, expiry_date);
         """,
     ),
+    Migration(
+        version=8,
+        name="008_watchlist_and_alerts",
+        sql="""
+        CREATE TABLE IF NOT EXISTS watchlist (
+            symbol TEXT PRIMARY KEY,
+            note TEXT,
+            added_at_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS price_alerts (
+            alert_id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            condition TEXT NOT NULL,
+            target_price REAL NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            created_at_utc TEXT NOT NULL,
+            triggered_at_utc TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_alerts_active
+            ON price_alerts(status, symbol);
+        """,
+    ),
 )
 
 

@@ -60,7 +60,7 @@ class TestV090Features(unittest.TestCase):
             self.assertEqual(fo.top_put_oi_strike, 24000.0)
             self.assertEqual(fo.max_pain_strike, 24000.0)
             self.assertEqual(fo.futures_oi, 500000)
-            self.assertIn("PCR (OI): 1.25", format_fo_text(fo, "NIFTY"))
+            self.assertIn("<b>PCR (OI)</b>: <code>1.25</code>", format_fo_text(fo, "NIFTY"))
 
     def test_signal_lifecycle_transitions_and_audit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

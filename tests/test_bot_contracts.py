@@ -99,7 +99,7 @@ class TestBotContracts(unittest.TestCase):
             # Momentum & scan formatters
             report = run_momentum_ranker(db_path, "NIFTY50", allow_demo=True)
             mom_txt = format_momentum_text(report)
-            self.assertIn("TOP 10 MOMENTUM RANKING:", mom_txt)
+            self.assertIn("TOP 10 MOMENTUM RANKING", mom_txt)
             self.assertIn("/100", mom_txt)
 
             swing_cfg = cfg.strategies.get("engines", {}).get("swing_breakout_v1", {})
@@ -107,8 +107,8 @@ class TestBotContracts(unittest.TestCase):
                 db_path, swing_cfg, cfg.holidays, persist_signals=True, allow_demo=True
             )
             scan_txt = format_scan_text(reg, cands, report)
-            self.assertIn("FULL SCAN SUMMARY:", scan_txt)
-            self.assertIn("Top 5 Momentum:", scan_txt)
+            self.assertIn("FULL SCAN SUMMARY", scan_txt)
+            self.assertIn("Top 5 Momentum", scan_txt)
 
             # Ranker formatter
             rows = run_master_ranker(db_path, allow_demo=True)
@@ -118,15 +118,15 @@ class TestBotContracts(unittest.TestCase):
             # Portfolio, positions, and risk formatters (empty and with open position)
             p0 = get_portfolio_summary(db_path, cfg.risk_policy)
             self.assertIn("PAPER PORTFOLIO", format_portfolio_text(p0))
-            self.assertEqual(format_positions_text(p0), "No open paper positions.")
-            self.assertIn("Open Positions: 0/", format_risk_text(p0, cfg.risk_policy))
+            self.assertEqual(format_positions_text(p0), "📭 No open paper positions.")
+            self.assertIn("Open Positions", format_risk_text(p0, cfg.risk_policy))
 
             buy_res = execute_paper_buy(db_path, cfg.risk_policy, "RELIANCE", 2500.0, 2400.0, 2700.0)
             self.assertTrue(buy_res.success, buy_res.message)
             p1 = get_portfolio_summary(db_path, cfg.risk_policy)
-            self.assertIn("Open Positions: 1", format_portfolio_text(p1))
-            self.assertIn("RELIANCE:", format_positions_text(p1))
-            self.assertIn("Active Holdings: RELIANCE", format_risk_text(p1, cfg.risk_policy))
+            self.assertIn("<code>1</code>", format_portfolio_text(p1))
+            self.assertIn("<b>RELIANCE</b>", format_positions_text(p1))
+            self.assertIn("<b>RELIANCE</b>", format_risk_text(p1, cfg.risk_policy))
 
 
 

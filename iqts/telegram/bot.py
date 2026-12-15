@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import html
+import io
 import logging
 from datetime import datetime, time
 from pathlib import Path
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -36,6 +39,15 @@ from iqts.data.providers.sync_service import sync_all_market_data
 from iqts.data.reader import load_daily_series
 from iqts.database.backup import create_backup
 from iqts.database.connection import get_connection
+from iqts.engines.alerts import (
+    add_watch,
+    cancel_price_alert,
+    create_price_alert,
+    evaluate_active_alerts,
+    list_price_alerts,
+    list_watchlist,
+    remove_watch,
+)
 from iqts.engines.breadth import compute_market_breadth
 from iqts.engines.fundamentals import evaluate_fundamentals
 from iqts.engines.intraday import run_intraday_scan
@@ -46,6 +58,7 @@ from iqts.engines.regime import assess_market_regime
 from iqts.engines.swing import run_swing_scan
 from iqts.execution.paper_broker import execute_paper_buy, execute_paper_sell
 from iqts.portfolio.ledger import get_portfolio_summary, get_recent_journal
+from iqts.portfolio.snapshots import export_journal_csv_bytes, record_equity_snapshot
 from iqts.security.auth import UserRateLimiter, is_command_allowed, record_audit_event
 from iqts.telegram.formatters import (
     format_momentum_text,
@@ -58,7 +71,14 @@ from iqts.telegram.formatters import (
     format_fo_text,
     format_scan_text,
     format_status_dashboard,
+    format_alerts_text,
+    format_backtest_text,
+    format_fundamentals_text,
+    format_intraday_text,
+    format_journal_text,
+    format_news_text,
     format_walkforward_text,
+    format_watchlist_text,
 )
 from iqts.universe.security_master import list_instruments, resolve_symbol
 
@@ -108,6 +128,20 @@ def build_paginated_keyboard(
     return InlineKeyboardMarkup(rows) if rows else build_main_menu()
 
 
+async def _reply_html(message, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
+    try:
+        await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    except Exception:
+        await message.reply_text(text, reply_markup=reply_markup)
+
+
+async def _edit_html(query, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
+    try:
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    except Exception:
+        await query.edit_message_text(text, reply_markup=reply_markup)
+
+
 def format_signal_drilldown(db_path: Path, signal_id: str) -> tuple[str, InlineKeyboardMarkup | None]:
     """Fetch immutable signal, evidence, and lifecycle events from SQLite."""
     conn = get_connection(db_path)
@@ -126,22 +160,24 @@ def format_signal_drilldown(db_path: Path, signal_id: str) -> tuple[str, InlineK
     finally:
         conn.close()
 
+    esc = lambda v: html.escape(str(v), quote=False)
     lines = [
-        f"SIGNAL DRILL-DOWN [{sig['signal_id']}]",
-        f"{sig['symbol']} ({sig['exchange']}) | {sig['side']} | {sig['strategy_id']} v{sig['strategy_version']}",
-        f"Entry: INR {sig['entry_price']:.2f} | SL: INR {sig['stop_loss']:.2f} | Target: INR {sig['target_price']:.2f} ({sig['risk_reward']:.1f}R)",
-        f"Score: {sig['score']}/100 | DQ: {sig['data_quality_score']}/100 | Status: {sig['status']}",
+        f"📌 <b>SIGNAL DRILL-DOWN</b> [<code>{esc(sig['signal_id'])}</code>]",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"<b>{esc(sig['symbol'])}</b> ({esc(sig['exchange'])}) | <code>{esc(sig['side'])}</code> | <i>{esc(sig['strategy_id'])} v{esc(sig['strategy_version'])}</i>",
+        f"• <b>Entry</b>: <code>₹{sig['entry_price']:,.2f}</code>  |  <b>SL</b>: <code>₹{sig['stop_loss']:,.2f}</code>  |  <b>Tgt</b>: <code>₹{sig['target_price']:,.2f}</code> (<code>{sig['risk_reward']:.1f}R</code>)",
+        f"• <b>Score</b>: <code>{sig['score']}/100</code>  |  <b>DQ</b>: <code>{sig['data_quality_score']}/100</code>  |  <b>Status</b>: <code>{esc(sig['status'])}</code>",
     ]
     if sig["rejection_reason"]:
-        lines.append(f"Reason: {sig['rejection_reason']}")
+        lines.append(f"• <b>Reason</b>: {esc(sig['rejection_reason'])}")
     if ev_rows:
-        lines.append("Evidence:")
+        lines.append("\n<b>Evidence:</b>")
         for r in ev_rows:
-            lines.append(f"  {r['metric_name']}: {r['metric_value']}")
+            lines.append(f"  • {esc(r['metric_name'])}: <code>{esc(r['metric_value'])}</code>")
     if evt_rows:
-        lines.append("Lifecycle:")
+        lines.append("\n<b>Lifecycle:</b>")
         for r in evt_rows:
-            lines.append(f"  {r['created_at_utc'][:16]} {r['from_status']} -> {r['to_status']} ({r['note']})")
+            lines.append(f"  • <code>{esc(r['created_at_utc'][:16])}</code> {esc(r['from_status'])} → <b>{esc(r['to_status'])}</b> ({esc(r['note'])})")
 
     buttons: list[list[InlineKeyboardButton]] = []
     if str(sig["status"]).upper() in {"GENERATED", "VALIDATED"}:
@@ -170,12 +206,21 @@ def format_swing_page(db_path: Path, offset: int = 0) -> tuple[str, InlineKeyboa
 
     total = len(rows)
     page_rows = rows[offset : offset + PAGE_SIZE]
-    lines = [f"IQTS SWING SIGNALS ({offset + 1}-{offset + len(page_rows)} of {total}):"]
+    lines = [
+        f"📊 <b>IQTS SWING SIGNALS</b> ({offset + 1}–{offset + len(page_rows)} of {total})",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
     item_buttons: list[tuple[str, str]] = []
     for r in page_rows:
+        sym_e = html.escape(str(r["symbol"]), quote=False)
+        ex_e = html.escape(str(r["exchange"]), quote=False)
+        st_e = html.escape(str(r["status"]), quote=False)
+        id_e = html.escape(str(r["signal_id"]), quote=False)
+        icon = "🟢" if str(r["status"]).upper() in {"VALIDATED", "APPROVED"} else "⚪"
         lines.append(
-            f"[{r['signal_id']}] {r['symbol']} ({r['exchange']}) {r['score']}/100 [{r['status']}]\n"
-            f"  Entry INR {r['entry_price']:.2f} | SL INR {r['stop_loss']:.2f} | Tgt INR {r['target_price']:.2f}"
+            f"\n{icon} <b>{sym_e}</b> ({ex_e}) — <code>{r['score']}/100</code> [<code>{st_e}</code>]\n"
+            f"   Entry: <code>₹{r['entry_price']:,.2f}</code>  |  SL: <code>₹{r['stop_loss']:,.2f}</code>  |  Tgt: <code>₹{r['target_price']:,.2f}</code>\n"
+            f"   ID: <code>{id_e}</code>"
         )
         item_buttons.append((f"Inspect {r['symbol']} ({r['score']})", f"sig:{r['signal_id']}"))
     return "\n".join(lines), build_paginated_keyboard("swing", offset, total, item_buttons)
@@ -224,6 +269,10 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             BotCommand("walkforward", "Run rolling OOS walk-forward"),
             BotCommand("breadth", "Market breadth & sector rotation"),
             BotCommand("fo", "NSE F&O PCR & Max Pain (research)"),
+            BotCommand("watch", "View or add watchlist symbol"),
+            BotCommand("alert", "Set price alert"),
+            BotCommand("alerts", "List active price alerts"),
+            BotCommand("exportcsv", "Export trade journal CSV"),
             BotCommand("momentum", "Top 10 momentum ranking"),
             BotCommand("intraday", "Intraday ORB/VWAP (RESEARCH_ONLY)"),
             BotCommand("fundamentals", "Fundamental score & Lynch class"),
@@ -266,7 +315,10 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
                 rep = await asyncio.to_thread(
                     sync_all_market_data, cfg.db_path, cfg.holidays, cfg.google_finance_sheet_csv_url
                 )
-                details = f"yahoo={rep.yahoo_saved}, gf={rep.google_finance_saved}"
+                triggered = await asyncio.to_thread(evaluate_active_alerts, cfg.db_path, False)
+                if job_name == "eod_data_sync":
+                    await asyncio.to_thread(record_equity_snapshot, cfg.db_path, cfg.risk_policy)
+                details = f"yahoo={rep.yahoo_saved}, gf={rep.google_finance_saved}, alerts={len(triggered)}"
             elif job_name == "intraday_research_check":
                 cands = await asyncio.to_thread(
                     run_intraday_scan, cfg.db_path, "5m", cfg.strategies.get("intraday"), False
@@ -321,7 +373,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             "Data: /syncdata, /importudiff <zip>, /importbse <path>, /importfo <zip>\n"
             "Scanners & Backtest: /regime, /swing, /momentum, /top10, /scan, /breadth, /backtest [DAYS], /walkforward [TR] [TE], /intraday [5m|15m]\n"
             "Research: /fundamentals <SYM>, /news [SYM], /sentiment, /ranker, /fo <SYM>\n"
-            "Signals & Paper Trading: /approve <ID>, /reject <ID> [REASON], /portfolio, /positions, /pnl, /risk, /journal, /paperbuy, /papersell"
+            "Watchlist & Alerts: /watch [SYM], /unwatch <SYM>, /alert <SYM> <ABOVE|BELOW> <PX>, /alerts, /delalert <ID>\n""Signals & Paper Trading: /approve <ID>, /reject <ID> [REASON], /portfolio, /positions, /pnl, /risk, /journal, /exportcsv, /paperbuy, /papersell"
         )
 
     async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -388,7 +440,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         if not await _guard(update, "/regime", cfg, limiter):
             return
         reg = await asyncio.to_thread(assess_market_regime, cfg.db_path, allow_demo=False)
-        await update.effective_message.reply_text(format_regime_text(reg))
+        await _reply_html(update.effective_message, format_regime_text(reg))
 
     async def swing_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/swing", cfg, limiter):
@@ -397,13 +449,13 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             run_swing_scan, cfg.db_path, cfg.strategies.get("swing"), cfg.holidays, persist_signals=True, allow_demo=False
         )
         txt, markup = await asyncio.to_thread(format_swing_page, cfg.db_path, 0)
-        await update.effective_message.reply_text(f"Regime: {reg.regime}\n{txt}", reply_markup=markup)
+        await _reply_html(update.effective_message, f"<b>Regime</b>: <code>{html.escape(reg.regime)}</code>\n\n{txt}", reply_markup=markup)
 
     async def momentum_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/momentum", cfg, limiter):
             return
         report = await asyncio.to_thread(run_momentum_ranker, cfg.db_path, "NIFTY50", False)
-        await update.effective_message.reply_text(format_momentum_text(report))
+        await _reply_html(update.effective_message, format_momentum_text(report))
 
     async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/backtest", cfg, limiter):
@@ -426,16 +478,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             None,
             False,
         )
-        m = res.metrics
-        await update.effective_message.reply_text(
-            f"PORTFOLIO BACKTEST REPORT:\n"
-            f"Capital: INR {m.starting_capital_inr:.2f} -> INR {m.final_equity_inr:.2f} ({m.total_return_pct:+.2f}%)\n"
-            f"CAGR: {m.cagr_pct:+.2f}% | MaxDD: {m.max_drawdown_pct:.2f}%\n"
-            f"Sharpe: {m.sharpe_ratio:.2f} | Sortino: {m.sortino_ratio:.2f} | Calmar: {m.calmar_ratio:.2f}\n"
-            f"Trades: {m.total_trades} | WinRate: {m.win_rate_pct:.1f}% | PF: {m.profit_factor:.2f}\n"
-            f"Expectancy: INR {m.expectancy_inr:+.2f} | Total Charges: INR {m.total_charges_inr:.2f}\n"
-            f"Ambiguous Exits (Conservative Stop): {m.ambiguous_exits_count}"
-        )
+        await _reply_html(update.effective_message, format_backtest_text(res.metrics))
 
     async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/scan", cfg, limiter):
@@ -444,40 +487,31 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             run_swing_scan, cfg.db_path, cfg.strategies.get("swing"), cfg.holidays, persist_signals=True, allow_demo=False
         )
         report = await asyncio.to_thread(run_momentum_ranker, cfg.db_path, "NIFTY50", False)
-        await update.effective_message.reply_text(format_scan_text(reg, cands, report))
+        await _reply_html(update.effective_message, format_scan_text(reg, cands, report))
 
     async def portfolio_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/portfolio", cfg, limiter):
             return
         p = await asyncio.to_thread(get_portfolio_summary, cfg.db_path, cfg.risk_policy)
-        await update.effective_message.reply_text(format_portfolio_text(p))
+        await _reply_html(update.effective_message, format_portfolio_text(p))
 
     async def positions_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/positions", cfg, limiter):
             return
         p = await asyncio.to_thread(get_portfolio_summary, cfg.db_path, cfg.risk_policy)
-        await update.effective_message.reply_text(format_positions_text(p))
+        await _reply_html(update.effective_message, format_positions_text(p))
 
     async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/risk", cfg, limiter):
             return
         p = await asyncio.to_thread(get_portfolio_summary, cfg.db_path, cfg.risk_policy)
-        await update.effective_message.reply_text(format_risk_text(p, cfg.risk_policy))
+        await _reply_html(update.effective_message, format_risk_text(p, cfg.risk_policy))
 
     async def journal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/journal", cfg, limiter):
             return
         trades = await asyncio.to_thread(get_recent_journal, cfg.db_path, limit=10)
-        if not trades:
-            await update.effective_message.reply_text("No closed paper trades in journal yet.")
-            return
-        lines = ["RECENT PAPER TRADE JOURNAL:"]
-        for t in trades:
-            lines.append(
-                f"{t['symbol']} ({t['quantity']} sh): Entry {t['entry_price_paise']/100:.2f} -> "
-                f"Exit {t['exit_price_paise']/100:.2f} | Net P&L INR {t['net_pnl_paise']/100:+.2f} ({t['r_multiple']:+.2f}R)"
-            )
-        await update.effective_message.reply_text("\n".join(lines))
+        await _reply_html(update.effective_message, format_journal_text(trades))
 
     async def paperbuy_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/paperbuy", cfg, limiter):
@@ -528,18 +562,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             run_intraday_scan, cfg.db_path, timeframe=tf, strategy_cfg=cfg.strategies.get("intraday"), allow_demo=False
         )
         sigs = [c for c in cands if c.status == "RESEARCH_SIGNAL"]
-        if not sigs:
-            await update.effective_message.reply_text(
-                f"INTRADAY ({tf}, RESEARCH_ONLY): 0 active setups ({len(cands)} scanned)."
-            )
-            return
-        lines = [f"INTRADAY ORB/VWAP ({tf}, RESEARCH_ONLY - NO PAPER EXEC):"]
-        for c in sigs[:5]:
-            lines.append(
-                f"{c.symbol} [{c.setup_type}] @ INR {c.entry:.2f} | SL {c.stop_loss:.2f} | "
-                f"Tgt {c.target:.2f} | VWAP {c.vwap:.2f} | RelVol {c.rel_volume}x"
-            )
-        await update.effective_message.reply_text("\n".join(lines))
+        await _reply_html(update.effective_message, format_intraday_text(sigs, len(cands), tf))
 
     async def fundamentals_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/fundamentals", cfg, limiter):
@@ -551,25 +574,14 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         if not ev:
             await update.effective_message.reply_text(f"Unknown symbol '{context.args[0]}'.")
             return
-        score_txt = f"{ev.score}/100" if ev.score is not None else "N/A (INSUFFICIENT_DATA)"
-        await update.effective_message.reply_text(
-            f"FUNDAMENTALS: {ev.symbol} ({ev.as_of_date})\n"
-            f"Status: {ev.status} | Completeness: {ev.data_completeness_pct}%\n"
-            f"Score: {score_txt} | Peter Lynch: {ev.lynch_category} | Provider: {ev.provider}"
-        )
+        await _reply_html(update.effective_message, format_fundamentals_text(ev))
 
     async def news_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/news", cfg, limiter):
             return
         sym = context.args[0].upper() if context.args else None
         items = await asyncio.to_thread(fetch_google_news_rss, cfg.db_path, sym)
-        if not items:
-            await update.effective_message.reply_text("No RSS news items fetched.")
-            return
-        lines = [f"LATEST RSS NEWS ({len(items)} items):"]
-        for it in items[:5]:
-            lines.append(f"[{it.sentiment}] {it.symbol or 'MARKET'}: {it.headline[:90]}")
-        await update.effective_message.reply_text("\n".join(lines))
+        await _reply_html(update.effective_message, format_news_text(items))
 
     async def sentiment_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/sentiment", cfg, limiter):
@@ -583,7 +595,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         if not await _guard(update, "/ranker", cfg, limiter):
             return
         rows = await asyncio.to_thread(run_master_ranker, cfg.db_path, allow_demo=False)
-        await update.effective_message.reply_text(format_ranker_text(rows))
+        await _reply_html(update.effective_message, format_ranker_text(rows))
 
     async def calendar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/calendar", cfg, limiter):
@@ -646,13 +658,13 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             test_b,
             False,
         )
-        await update.effective_message.reply_text(format_walkforward_text(wins))
+        await _reply_html(update.effective_message, format_walkforward_text(wins))
 
     async def breadth_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/breadth", cfg, limiter):
             return
         rep = await asyncio.to_thread(compute_market_breadth, cfg.db_path, False)
-        await update.effective_message.reply_text(format_breadth_text(rep))
+        await _reply_html(update.effective_message, format_breadth_text(rep))
 
     async def importfo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/importfo", cfg, limiter):
@@ -675,7 +687,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             return
         sym = context.args[0].upper() if context.args else "NIFTY"
         rep = await asyncio.to_thread(analyze_fo_symbol, cfg.db_path, sym)
-        await update.effective_message.reply_text(format_fo_text(rep, sym))
+        await _reply_html(update.effective_message, format_fo_text(rep, sym))
 
     async def approve_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/approve", cfg, limiter):
@@ -696,6 +708,64 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         _, msg = await asyncio.to_thread(transition_signal_status, cfg.db_path, context.args[0], "REJECTED", reason)
         await update.effective_message.reply_text(msg)
 
+    async def watch_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/watch", cfg, limiter):
+            return
+        if not context.args:
+            entries = await asyncio.to_thread(list_watchlist, cfg.db_path, False)
+            await _reply_html(update.effective_message, format_watchlist_text(entries))
+            return
+        sym = context.args[0].upper()
+        note = " ".join(context.args[1:]).strip()
+        _, msg = await asyncio.to_thread(add_watch, cfg.db_path, sym, note)
+        await update.effective_message.reply_text(msg)
+
+    async def unwatch_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/unwatch", cfg, limiter):
+            return
+        if not context.args:
+            await update.effective_message.reply_text("Usage: /unwatch SYMBOL")
+            return
+        _, msg = await asyncio.to_thread(remove_watch, cfg.db_path, context.args[0])
+        await update.effective_message.reply_text(msg)
+
+    async def alert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/alert", cfg, limiter):
+            return
+        if len(context.args) < 3:
+            await update.effective_message.reply_text("Usage: /alert SYMBOL ABOVE|BELOW PRICE")
+            return
+        try:
+            px = float(context.args[2])
+        except ValueError:
+            await update.effective_message.reply_text("Price must be a valid number.")
+            return
+        _, msg = await asyncio.to_thread(create_price_alert, cfg.db_path, context.args[0], context.args[1], px)
+        await update.effective_message.reply_text(msg)
+
+    async def alerts_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/alerts", cfg, limiter):
+            return
+        items = await asyncio.to_thread(list_price_alerts, cfg.db_path, True)
+        await _reply_html(update.effective_message, format_alerts_text(items))
+
+    async def delalert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/delalert", cfg, limiter):
+            return
+        if not context.args:
+            await update.effective_message.reply_text("Usage: /delalert ALERT_ID")
+            return
+        _, msg = await asyncio.to_thread(cancel_price_alert, cfg.db_path, context.args[0])
+        await update.effective_message.reply_text(msg)
+
+    async def exportcsv_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/exportcsv", cfg, limiter):
+            return
+        csv_bytes = await asyncio.to_thread(export_journal_csv_bytes, cfg.db_path)
+        bio = io.BytesIO(csv_bytes)
+        bio.name = "iqts_trade_journal.csv"
+        await update.effective_message.reply_document(document=bio, caption="IQTS Closed Paper Trade Journal (CSV)")
+
     async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         q = update.callback_query
         if not q:
@@ -710,7 +780,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             await q.answer()
             if view == "swing":
                 txt, markup = await asyncio.to_thread(format_swing_page, cfg.db_path, int(off_str))
-                await q.edit_message_text(txt, reply_markup=markup)
+                await _edit_html(q, txt, reply_markup=markup)
             return
 
         if data.startswith("sig:"):
@@ -720,7 +790,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             await q.answer()
             sig_id = data.split(":", 1)[1]
             txt, markup = await asyncio.to_thread(format_signal_drilldown, cfg.db_path, sig_id)
-            await q.edit_message_text(txt, reply_markup=markup)
+            await _edit_html(q, txt, reply_markup=markup)
             return
 
         if data.startswith("sigact:"):
@@ -735,7 +805,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
                 transition_signal_status, cfg.db_path, sig_id, target_st, f"{target_st} via inline button"
             )
             txt, markup = await asyncio.to_thread(format_signal_drilldown, cfg.db_path, sig_id)
-            await q.edit_message_text(f"{msg}\n\n{txt}", reply_markup=markup)
+            await _edit_html(q, f"<b>{html.escape(msg)}</b>\n\n{txt}", reply_markup=markup)
             return
 
         if data.startswith("pbuy:"):
@@ -807,6 +877,12 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
     app.add_handler(CommandHandler("fo", fo_cmd))
     app.add_handler(CommandHandler("approve", approve_cmd))
     app.add_handler(CommandHandler("reject", reject_cmd))
+    app.add_handler(CommandHandler("watch", watch_cmd))
+    app.add_handler(CommandHandler("unwatch", unwatch_cmd))
+    app.add_handler(CommandHandler("alert", alert_cmd))
+    app.add_handler(CommandHandler("alerts", alerts_cmd))
+    app.add_handler(CommandHandler("delalert", delalert_cmd))
+    app.add_handler(CommandHandler("exportcsv", exportcsv_cmd))
     app.add_handler(CommandHandler("portfolio", portfolio_cmd))
     app.add_handler(CommandHandler("positions", positions_cmd))
     app.add_handler(CommandHandler("pnl", portfolio_cmd))
