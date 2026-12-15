@@ -16,6 +16,7 @@ from telegram.ext import (
     ContextTypes,
 )
 
+from iqts.backtest.engine import run_portfolio_backtest
 from iqts.core.config import IQTSConfig
 from iqts.core.heartbeat import get_heartbeat_status, record_heartbeat
 from iqts.core.logging import read_recent_errors
@@ -245,6 +246,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             BotCommand("importbse", "Import BSE Bhavcopy CSV/ZIP"),
             BotCommand("regime", "Nifty 50 market regime"),
             BotCommand("swing", "Run Swing Breakout + RS126 scan"),
+            BotCommand("backtest", "Run portfolio backtest"),
             BotCommand("momentum", "Top 10 momentum ranking"),
             BotCommand("intraday", "Intraday ORB/VWAP (RESEARCH_ONLY)"),
             BotCommand("fundamentals", "Fundamental score & Lynch class"),
@@ -340,7 +342,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             f"IQTS v{cfg.version} Commands:\n"
             "System: /status, /health, /calendar, /universe, /settings, /logs, /backup\n"
             "Data: /syncdata, /importudiff <zip_path>, /importbse <path>\n"
-            "Scanners: /regime, /swing, /momentum, /top10, /scan, /intraday [5m|15m]\n"
+            "Scanners & Backtest: /regime, /swing, /momentum, /top10, /scan, /backtest [DAYS], /intraday [5m|15m]\n"
             "Research: /fundamentals <SYM>, /news [SYM], /sentiment, /ranker\n"
             "Paper Trading: /portfolio, /positions, /pnl, /risk, /journal, /paperbuy, /papersell"
         )
@@ -439,6 +441,38 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
                 f"RS126: {item.rs_126_pct:+.1f}% | 6m: {item.ret_126_pct:+.1f}%"
             )
         await update.effective_message.reply_text("\n".join(lines))
+
+    async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/backtest", cfg, limiter):
+            return
+        start_d = None
+        if context.args:
+            try:
+                days = max(30, int(context.args[0]))
+                from datetime import timedelta
+                start_d = (datetime.now(IST).date() - timedelta(days=days)).isoformat()
+            except ValueError:
+                pass
+        await update.effective_message.reply_text("Running deterministic portfolio backtest...")
+        res = await asyncio.to_thread(
+            run_portfolio_backtest,
+            cfg.db_path,
+            cfg.strategies.get("swing"),
+            cfg.risk_policy,
+            start_d,
+            None,
+            False,
+        )
+        m = res.metrics
+        await update.effective_message.reply_text(
+            f"PORTFOLIO BACKTEST REPORT:\n"
+            f"Capital: INR {m.starting_capital_inr:.2f} -> INR {m.final_equity_inr:.2f} ({m.total_return_pct:+.2f}%)\n"
+            f"CAGR: {m.cagr_pct:+.2f}% | MaxDD: {m.max_drawdown_pct:.2f}%\n"
+            f"Sharpe: {m.sharpe_ratio:.2f} | Sortino: {m.sortino_ratio:.2f} | Calmar: {m.calmar_ratio:.2f}\n"
+            f"Trades: {m.total_trades} | WinRate: {m.win_rate_pct:.1f}% | PF: {m.profit_factor:.2f}\n"
+            f"Expectancy: INR {m.expectancy_inr:+.2f} | Total Charges: INR {m.total_charges_inr:.2f}\n"
+            f"Ambiguous Exits (Conservative Stop): {m.ambiguous_exits_count}"
+        )
 
     async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/scan", cfg, limiter):
@@ -763,6 +797,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
     app.add_handler(CommandHandler("momentum", momentum_cmd))
     app.add_handler(CommandHandler("top10", momentum_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
+    app.add_handler(CommandHandler("backtest", backtest_cmd))
     app.add_handler(CommandHandler("portfolio", portfolio_cmd))
     app.add_handler(CommandHandler("positions", positions_cmd))
     app.add_handler(CommandHandler("pnl", portfolio_cmd))

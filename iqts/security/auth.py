@@ -13,7 +13,7 @@ READ_ONLY_COMMANDS = frozenset({
     "/start", "/help", "/status", "/regime", "/momentum", "/top10",
     "/intraday", "/fundamentals", "/sentiment", "/ranker",
     "/portfolio", "/positions", "/pnl", "/risk", "/journal",
-    "/calendar", "/universe", "/settings", "/logs", "/health",
+    "/calendar", "/universe", "/settings", "/logs", "/health", "/backtest",
 })
 RESEARCH_WRITE_COMMANDS = frozenset({"/syncdata", "/swing", "/scan", "/news", "/importudiff", "/importbse"})
 PORTFOLIO_WRITE_COMMANDS = frozenset({"/paperbuy", "/papersell", "/backup"})
