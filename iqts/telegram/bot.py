@@ -17,6 +17,8 @@ from telegram.ext import (
 )
 
 from iqts.backtest.engine import run_portfolio_backtest
+from iqts.backtest.walk_forward import run_walk_forward
+from iqts.core.contracts import transition_signal_status
 from iqts.core.config import IQTSConfig
 from iqts.core.heartbeat import get_heartbeat_status, record_heartbeat
 from iqts.core.logging import read_recent_errors
@@ -28,11 +30,13 @@ from iqts.core.scheduler import (
 )
 from iqts.data.calendar import IST, is_market_open, latest_expected_trading_date, next_trading_date
 from iqts.data.providers.bse_bhavcopy import import_bse_bhavcopy
+from iqts.data.providers.nse_fo import analyze_fo_symbol, import_nse_fo_udiff_zip
 from iqts.data.providers.nse_udiff import import_nse_udiff_zip
 from iqts.data.providers.sync_service import sync_all_market_data
 from iqts.data.reader import load_daily_series
 from iqts.database.backup import create_backup
 from iqts.database.connection import get_connection
+from iqts.engines.breadth import compute_market_breadth
 from iqts.engines.fundamentals import evaluate_fundamentals
 from iqts.engines.intraday import run_intraday_scan
 from iqts.engines.master_ranker import run_master_ranker
@@ -50,7 +54,11 @@ from iqts.telegram.formatters import (
     format_ranker_text,
     format_regime_text,
     format_risk_text,
+    format_breadth_text,
+    format_fo_text,
     format_scan_text,
+    format_status_dashboard,
+    format_walkforward_text,
 )
 from iqts.universe.security_master import list_instruments, resolve_symbol
 
@@ -135,10 +143,15 @@ def format_signal_drilldown(db_path: Path, signal_id: str) -> tuple[str, InlineK
         for r in evt_rows:
             lines.append(f"  {r['created_at_utc'][:16]} {r['from_status']} -> {r['to_status']} ({r['note']})")
 
-    markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"Paper Buy {sig['symbol']}", callback_data=f"pbuy:{sig['signal_id']}")],
-        [InlineKeyboardButton("Back to Swing", callback_data="page:swing:0")],
-    ])
+    buttons: list[list[InlineKeyboardButton]] = []
+    if str(sig["status"]).upper() in {"GENERATED", "VALIDATED"}:
+        buttons.append([
+            InlineKeyboardButton("Approve Signal", callback_data=f"sigact:approve:{sig['signal_id']}"),
+            InlineKeyboardButton("Reject Signal", callback_data=f"sigact:reject:{sig['signal_id']}"),
+        ])
+    buttons.append([InlineKeyboardButton(f"Paper Buy {sig['symbol']}", callback_data=f"pbuy:{sig['signal_id']}")])
+    buttons.append([InlineKeyboardButton("Back to Swing", callback_data="page:swing:0")])
+    markup = InlineKeyboardMarkup(buttons)
     return "\n".join(lines), markup
 
 
@@ -167,54 +180,6 @@ def format_swing_page(db_path: Path, offset: int = 0) -> tuple[str, InlineKeyboa
         item_buttons.append((f"Inspect {r['symbol']} ({r['score']})", f"sig:{r['signal_id']}"))
     return "\n".join(lines), build_paginated_keyboard("swing", offset, total, item_buttons)
 
-
-def format_status_dashboard(cfg: IQTSConfig) -> str:
-    """Build operational status dashboard with live stats."""
-    db_status = "HEALTHY" if cfg.db_path.exists() else "NOT_INITIALIZED"
-    symbol_count = bar_count = signal_count = open_pos = 0
-    latest_bar = "None"
-    hb_status, _ = get_heartbeat_status(cfg.db_path)
-
-    if db_status == "HEALTHY":
-        try:
-            conn = get_connection(cfg.db_path)
-            symbol_count = int(conn.execute("SELECT COUNT(*) FROM symbols;").fetchone()[0])
-            bar_count = int(conn.execute("SELECT COUNT(*) FROM market_bars;").fetchone()[0])
-            signal_count = int(conn.execute("SELECT COUNT(*) FROM signals;").fetchone()[0])
-            open_pos = int(conn.execute("SELECT COUNT(*) FROM positions WHERE status = 'OPEN';").fetchone()[0])
-            row = conn.execute("SELECT MAX(market_timestamp_utc) AS mx FROM market_bars;").fetchone()
-            if row and row["mx"]:
-                latest_bar = str(row["mx"])[:10]
-            conn.close()
-        except Exception:
-            db_status = "ERROR"
-
-    last_backup = "None"
-    if cfg.backup_dir.exists():
-        backups = sorted(cfg.backup_dir.glob("iqts_backup_*.db"))
-        if backups:
-            last_backup = backups[-1].name
-
-    try:
-        from zoneinfo import ZoneInfo
-        tz = ZoneInfo(cfg.timezone)
-    except Exception:
-        tz = IST
-    now_ist = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S IST")
-    data_status = "READY" if bar_count > 0 else "IMPORT_REQUIRED"
-    engine_status = "READY" if bar_count > 0 else "DATA_REQUIRED"
-
-    return (
-        f"IQTS SYSTEM STATUS (v{cfg.version})\n"
-        f"Time: {now_ist}\n"
-        f"Application: ONLINE (Heartbeat: {hb_status})\n"
-        f"Database: {db_status} | Security Master: {symbol_count} symbols\n"
-        f"Market Data: {data_status} ({bar_count} bars, latest: {latest_bar})\n"
-        f"Engines: {engine_status} ({signal_count} signals)\n"
-        f"Paper Broker: READY ({open_pos} open positions) | Live Execution: DISABLED\n"
-        f"Read-Only Mode: {'ON' if cfg.read_only_mode else 'OFF'}\n"
-        f"Last Backup: {last_backup}"
-    )
 
 
 async def _guard(
@@ -256,6 +221,9 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             BotCommand("regime", "Nifty 50 market regime"),
             BotCommand("swing", "Run Swing Breakout + RS126 scan"),
             BotCommand("backtest", "Run portfolio backtest"),
+            BotCommand("walkforward", "Run rolling OOS walk-forward"),
+            BotCommand("breadth", "Market breadth & sector rotation"),
+            BotCommand("fo", "NSE F&O PCR & Max Pain (research)"),
             BotCommand("momentum", "Top 10 momentum ranking"),
             BotCommand("intraday", "Intraday ORB/VWAP (RESEARCH_ONLY)"),
             BotCommand("fundamentals", "Fundamental score & Lynch class"),
@@ -350,10 +318,10 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         await update.effective_message.reply_text(
             f"IQTS v{cfg.version} Commands:\n"
             "System: /status, /health, /calendar, /universe, /settings, /logs, /backup\n"
-            "Data: /syncdata, /importudiff <zip_path>, /importbse <path>\n"
-            "Scanners & Backtest: /regime, /swing, /momentum, /top10, /scan, /backtest [DAYS], /intraday [5m|15m]\n"
-            "Research: /fundamentals <SYM>, /news [SYM], /sentiment, /ranker\n"
-            "Paper Trading: /portfolio, /positions, /pnl, /risk, /journal, /paperbuy, /papersell"
+            "Data: /syncdata, /importudiff <zip>, /importbse <path>, /importfo <zip>\n"
+            "Scanners & Backtest: /regime, /swing, /momentum, /top10, /scan, /breadth, /backtest [DAYS], /walkforward [TR] [TE], /intraday [5m|15m]\n"
+            "Research: /fundamentals <SYM>, /news [SYM], /sentiment, /ranker, /fo <SYM>\n"
+            "Signals & Paper Trading: /approve <ID>, /reject <ID> [REASON], /portfolio, /positions, /pnl, /risk, /journal, /paperbuy, /papersell"
         )
 
     async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -663,6 +631,71 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             f"Backup created: {res.backup_path.name} ({res.size_bytes} bytes)\nSHA-256: {res.sha256[:16]}..."
         )
 
+    async def walkforward_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/walkforward", cfg, limiter):
+            return
+        train_b = int(context.args[0]) if context.args and context.args[0].isdigit() else 252
+        test_b = int(context.args[1]) if len(context.args) >= 2 and context.args[1].isdigit() else 63
+        await update.effective_message.reply_text(f"Running walk-forward validation (train={train_b}, test={test_b})...")
+        wins = await asyncio.to_thread(
+            run_walk_forward,
+            cfg.db_path,
+            cfg.strategies.get("swing"),
+            cfg.risk_policy,
+            train_b,
+            test_b,
+            False,
+        )
+        await update.effective_message.reply_text(format_walkforward_text(wins))
+
+    async def breadth_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/breadth", cfg, limiter):
+            return
+        rep = await asyncio.to_thread(compute_market_breadth, cfg.db_path, False)
+        await update.effective_message.reply_text(format_breadth_text(rep))
+
+    async def importfo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/importfo", cfg, limiter):
+            return
+        if not context.args:
+            await update.effective_message.reply_text("Usage: /importfo /path/to/BhavCopy_NSE_FO_...csv.zip")
+            return
+        fp = Path(context.args[0]).expanduser()
+        try:
+            rep = await asyncio.to_thread(import_nse_fo_udiff_zip, cfg.db_path, fp, None)
+            await update.effective_message.reply_text(
+                f"NSE F&O Import ({rep.status}):\nFile: {rep.source_filename}\n"
+                f"Saved: {rep.records_saved} | Rejected: {rep.records_rejected}\nSHA-256: {rep.sha256[:16]}..."
+            )
+        except Exception as exc:
+            await update.effective_message.reply_text(f"F&O import failed: {exc}")
+
+    async def fo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/fo", cfg, limiter):
+            return
+        sym = context.args[0].upper() if context.args else "NIFTY"
+        rep = await asyncio.to_thread(analyze_fo_symbol, cfg.db_path, sym)
+        await update.effective_message.reply_text(format_fo_text(rep, sym))
+
+    async def approve_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/approve", cfg, limiter):
+            return
+        if not context.args:
+            await update.effective_message.reply_text("Usage: /approve SIGNAL_ID")
+            return
+        _, msg = await asyncio.to_thread(transition_signal_status, cfg.db_path, context.args[0], "APPROVED", "Approved via Telegram")
+        await update.effective_message.reply_text(msg)
+
+    async def reject_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await _guard(update, "/reject", cfg, limiter):
+            return
+        if not context.args:
+            await update.effective_message.reply_text("Usage: /reject SIGNAL_ID [REASON]")
+            return
+        reason = " ".join(context.args[1:]).strip() or "Rejected via Telegram"
+        _, msg = await asyncio.to_thread(transition_signal_status, cfg.db_path, context.args[0], "REJECTED", reason)
+        await update.effective_message.reply_text(msg)
+
     async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         q = update.callback_query
         if not q:
@@ -688,6 +721,21 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             sig_id = data.split(":", 1)[1]
             txt, markup = await asyncio.to_thread(format_signal_drilldown, cfg.db_path, sig_id)
             await q.edit_message_text(txt, reply_markup=markup)
+            return
+
+        if data.startswith("sigact:"):
+            _, act, sig_id = data.split(":", 2)
+            cmd_name = "/approve" if act == "approve" else "/reject"
+            if not await _guard(update, cmd_name, cfg, limiter):
+                await q.answer()
+                return
+            await q.answer()
+            target_st = "APPROVED" if act == "approve" else "REJECTED"
+            _, msg = await asyncio.to_thread(
+                transition_signal_status, cfg.db_path, sig_id, target_st, f"{target_st} via inline button"
+            )
+            txt, markup = await asyncio.to_thread(format_signal_drilldown, cfg.db_path, sig_id)
+            await q.edit_message_text(f"{msg}\n\n{txt}", reply_markup=markup)
             return
 
         if data.startswith("pbuy:"):
@@ -753,6 +801,12 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
     app.add_handler(CommandHandler("top10", momentum_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
     app.add_handler(CommandHandler("backtest", backtest_cmd))
+    app.add_handler(CommandHandler("walkforward", walkforward_cmd))
+    app.add_handler(CommandHandler("breadth", breadth_cmd))
+    app.add_handler(CommandHandler("importfo", importfo_cmd))
+    app.add_handler(CommandHandler("fo", fo_cmd))
+    app.add_handler(CommandHandler("approve", approve_cmd))
+    app.add_handler(CommandHandler("reject", reject_cmd))
     app.add_handler(CommandHandler("portfolio", portfolio_cmd))
     app.add_handler(CommandHandler("positions", positions_cmd))
     app.add_handler(CommandHandler("pnl", portfolio_cmd))

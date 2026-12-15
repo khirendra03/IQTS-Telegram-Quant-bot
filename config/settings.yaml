@@ -1,6 +1,6 @@
 app:
   name: "IQTS Telegram Quant Assistant"
-  version: "0.8.0"
+  version: "0.9.0"
   environment: "termux"
   timezone: "Asia/Kolkata"
   live_execution_enabled: false
@@ -48,6 +48,9 @@ telegram:
     - "/news"
     - "/sentiment"
     - "/ranker"
+    - "/walkforward"
+    - "/breadth"
+    - "/fo"
   restricted_commands:
     - "/settings"
     - "/backup"
@@ -56,3 +59,6 @@ telegram:
     - "/syncdata"
     - "/importudiff"
     - "/importbse"
+    - "/importfo"
+    - "/approve"
+    - "/reject"

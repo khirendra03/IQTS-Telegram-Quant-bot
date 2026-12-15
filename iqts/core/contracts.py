@@ -242,3 +242,50 @@ def record_signal_event(
             """,
             (signal_id, from_status, to_status, note, datetime.now(timezone.utc).isoformat()),
         )
+
+
+ALLOWED_SIGNAL_TRANSITIONS: dict[str, set[str]] = {
+    "GENERATED": {"VALIDATED", "APPROVED", "REJECTED", "EXPIRED"},
+    "VALIDATED": {"APPROVED", "REJECTED", "EXECUTED", "EXPIRED"},
+    "APPROVED": {"EXECUTED", "REJECTED", "EXPIRED"},
+}
+
+
+def transition_signal_status(
+    db_path: Path,
+    signal_id: str,
+    to_status: str,
+    note: str = "",
+) -> tuple[bool, str]:
+    """Validate and record a signal lifecycle transition without mutating signal parameters."""
+    target = to_status.strip().upper()
+    with transaction(db_path, immediate=True) as conn:
+        row = conn.execute(
+            "SELECT signal_id, symbol, status FROM signals WHERE signal_id = ?;",
+            (signal_id,),
+        ).fetchone()
+        if not row:
+            return False, f"Signal '{signal_id}' not found."
+        current = str(row["status"]).upper()
+        if current == target:
+            return True, f"Signal {signal_id} ({row['symbol']}) is already {target}."
+        allowed = ALLOWED_SIGNAL_TRANSITIONS.get(current, set())
+        if target not in allowed:
+            return False, f"Cannot transition signal {signal_id} from {current} to {target}."
+
+        now_utc = datetime.now(timezone.utc).isoformat()
+        if target == "REJECTED" and note:
+            conn.execute(
+                "UPDATE signals SET status = ?, rejection_reason = ? WHERE signal_id = ?;",
+                (target, note, signal_id),
+            )
+        else:
+            conn.execute("UPDATE signals SET status = ? WHERE signal_id = ?;", (target, signal_id))
+        conn.execute(
+            """
+            INSERT INTO signal_events (signal_id, from_status, to_status, note, created_at_utc)
+            VALUES (?, ?, ?, ?, ?);
+            """,
+            (signal_id, current, target, note or f"Transitioned to {target}", now_utc),
+        )
+    return True, f"Signal {signal_id} ({row['symbol']}) transitioned: {current} -> {target}."

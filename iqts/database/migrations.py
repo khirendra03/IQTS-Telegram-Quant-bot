@@ -438,6 +438,31 @@ MIGRATIONS: tuple[Migration, ...] = (
         );
         """,
     ),
+    Migration(
+        version=7,
+        name="007_fo_bhavcopy_research",
+        sql="""
+        CREATE TABLE IF NOT EXISTS fo_bhavcopy (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trade_date TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            instrument_type TEXT NOT NULL,
+            expiry_date TEXT NOT NULL,
+            strike_price REAL NOT NULL DEFAULT 0.0,
+            option_type TEXT NOT NULL DEFAULT 'XX',
+            close_price REAL NOT NULL,
+            open_interest INTEGER NOT NULL DEFAULT 0,
+            change_in_oi INTEGER NOT NULL DEFAULT 0,
+            contracts_traded INTEGER NOT NULL DEFAULT 0,
+            provider TEXT NOT NULL,
+            created_at_utc TEXT NOT NULL,
+            UNIQUE(trade_date, symbol, instrument_type, expiry_date, strike_price, option_type)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_fo_lookup
+            ON fo_bhavcopy(symbol, trade_date, expiry_date);
+        """,
+    ),
 )
 
 
