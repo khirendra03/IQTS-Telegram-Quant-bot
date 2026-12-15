@@ -89,7 +89,7 @@ def load_config(
     tg_sec = settings.get("telegram", {})
 
     if bool(app_sec.get("live_execution_enabled", False)):
-        raise ValueError("Live execution must remain disabled in IQTS v0.2.")
+        raise ValueError("Live execution must remain disabled in IQTS.")
 
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if require_token and (not token or token == "replace_with_your_bot_token"):
@@ -115,7 +115,7 @@ def load_config(
 
     return IQTSConfig(
         app_name=str(app_sec.get("name", "IQTS Telegram Quant Assistant")),
-        version=str(app_sec.get("version", "0.2.1")),
+        version=str(app_sec.get("version", "0.6.1")),
         timezone=os.environ.get("IQTS_TIMEZONE", str(app_sec.get("timezone", "Asia/Kolkata"))),
         live_execution_enabled=False,
         telegram_bot_token=token,

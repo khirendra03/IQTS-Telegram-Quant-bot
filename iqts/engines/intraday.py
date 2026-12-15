@@ -1,9 +1,9 @@
-"""Engine 2: Intraday ORB & VWAP Research Scanner (RESEARCH_ONLY)."""
+"""Engine 2: Intraday ORB & VWAP Research Scanner (RESEARCH_ONLY, Audited v0.6.1)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -39,11 +39,31 @@ def _parse_hhmm(raw: str) -> time:
     return time(int(hh), int(mm))
 
 
+def _has_complete_opening_range(
+    timestamps_utc: list[str],
+    latest_ist: datetime,
+    or_minutes: int,
+) -> bool:
+    session_date = latest_ist.date()
+    or_start = datetime(session_date.year, session_date.month, session_date.day, 9, 15, tzinfo=IST)
+    or_end = or_start + timedelta(minutes=or_minutes)
+    if latest_ist < or_end:
+        return False
+    has_or_bar = False
+    for ts in timestamps_utc:
+        dt_ist = datetime.fromisoformat(ts).astimezone(IST)
+        if dt_ist.date() == session_date and or_start <= dt_ist < or_end:
+            has_or_bar = True
+            break
+    return has_or_bar
+
+
 def run_intraday_scan(
     db_path: Path,
     timeframe: str = "5m",
     strategy_cfg: dict[str, Any] | None = None,
     allow_demo: bool = False,
+    reference_dt: datetime | None = None,
 ) -> list[IntradayCandidate]:
     """Scan liquid equities for Intraday ORB + VWAP setups (strictly RESEARCH_ONLY)."""
     cfg = strategy_cfg or {}
@@ -52,6 +72,8 @@ def run_intraday_scan(
     atr_mult = float(cfg.get("atr_stop_multiplier", 1.5))
     rr_ratio = float(cfg.get("reward_risk_ratio", 2.0))
     cutoff_t = _parse_hhmm(str(cfg.get("cutoff_ist_hhmm", "15:00")))
+    max_bar_age_minutes = int(cfg.get("max_bar_age_minutes", 15))
+    ref_ist = (reference_dt or datetime.now(IST)).astimezone(IST)
 
     candidates: list[IntradayCandidate] = []
     for inst in list_instruments(db_path, liquid_only=True):
@@ -80,6 +102,16 @@ def run_intraday_scan(
 
         latest_ist = datetime.fromisoformat(s.timestamps_utc[-1]).astimezone(IST)
         reasons: list[str] = []
+        if latest_ist > ref_ist:
+            reasons.append("FUTURE_BAR_TIMESTAMP")
+        elif reference_dt is not None:
+            age_min = (ref_ist - latest_ist).total_seconds() / 60.0
+            if latest_ist.date() != ref_ist.date() or age_min > max_bar_age_minutes:
+                reasons.append("STALE_INTRADAY_DATA")
+
+        if not _has_complete_opening_range(s.timestamps_utc, latest_ist, or_minutes):
+            reasons.append("INCOMPLETE_OPENING_RANGE")
+
         if latest_ist.time() >= cutoff_t:
             reasons.append("NO_NEW_ENTRIES_NEAR_CLOSE")
 

@@ -82,12 +82,12 @@ def _generate_signal_id() -> str:
     return f"IQTS-{today_str}-{uuid.uuid4().hex[:8].upper()}"
 
 
-def _already_recorded(db_path: Path, symbol: str, strategy_id: str, data_ts: str) -> bool:
+def _find_existing_signal_id(db_path: Path, symbol: str, strategy_id: str, data_ts: str) -> str | None:
     conn = get_connection(db_path)
     try:
         row = conn.execute(
             """
-            SELECT 1 FROM signals
+            SELECT signal_id FROM signals
             WHERE symbol = ? AND strategy_id = ? AND data_timestamp_utc = ?
             LIMIT 1;
             """,
@@ -95,7 +95,7 @@ def _already_recorded(db_path: Path, symbol: str, strategy_id: str, data_ts: str
         ).fetchone()
     finally:
         conn.close()
-    return row is not None
+    return str(row["signal_id"]) if row else None
 
 
 def run_swing_scan(
@@ -171,7 +171,8 @@ def run_swing_scan(
 
         # Freshness check
         latest_bar_date = datetime.fromisoformat(series.timestamps_utc[-1]).astimezone(IST).date()
-        is_fresh = (expected_td - latest_bar_date).days <= max_staleness_days
+        age_days = (expected_td - latest_bar_date).days
+        is_fresh = 0 <= age_days <= max_staleness_days
 
         # 100-point Signal Quality Score (no unconditional 3R bonus)
         score = 0
@@ -214,7 +215,9 @@ def run_swing_scan(
             score += 5
 
         reasons: list[str] = []
-        if not is_fresh:
+        if age_days < 0:
+            reasons.append("FUTURE_BAR_TIMESTAMP")
+        elif not is_fresh:
             reasons.append("STALE_DATA")
         if rs_excess is None:
             reasons.append("BENCHMARK_RS_UNAVAILABLE")
@@ -235,7 +238,12 @@ def run_swing_scan(
 
         status = "VALIDATED" if not reasons else "REJECTED"
         rejection_reason = ", ".join(reasons) if reasons else None
-        sig_id = _generate_signal_id() if persist_signals else f"DRY-{inst.instrument_id}"
+        existing_id = (
+            _find_existing_signal_id(db_path, series.symbol, "swing_breakout_v1", series.timestamps_utc[-1])
+            if persist_signals
+            else None
+        )
+        sig_id = existing_id or (_generate_signal_id() if persist_signals else f"DRY-{inst.instrument_id}")
 
         cand = SwingCandidate(
             signal_id=sig_id,
@@ -258,9 +266,7 @@ def run_swing_scan(
         )
         candidates.append(cand)
 
-        if persist_signals and not _already_recorded(
-            db_path, cand.symbol, "swing_breakout_v1", cand.data_timestamp_utc
-        ):
+        if persist_signals and existing_id is None:
             now_utc = datetime.now(timezone.utc).isoformat()
             with transaction(db_path) as conn:
                 conn.execute(

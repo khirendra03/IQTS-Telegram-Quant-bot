@@ -27,7 +27,7 @@ def get_connection(db_path: Path, timeout_ms: int = 5000) -> sqlite3.Connection:
             db_path,
         )
 
-    conn = sqlite3.connect(str(db_path), timeout=timeout_ms / 1000.0)
+    conn = sqlite3.connect(str(db_path), timeout=timeout_ms / 1000.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
@@ -37,15 +37,22 @@ def get_connection(db_path: Path, timeout_ms: int = 5000) -> sqlite3.Connection:
 
 
 @contextmanager
-def transaction(db_path: Path, timeout_ms: int = 5000) -> Iterator[sqlite3.Connection]:
+def transaction(
+    db_path: Path,
+    timeout_ms: int = 5000,
+    immediate: bool = False,
+) -> Iterator[sqlite3.Connection]:
     """Transactional context manager that commits on success and rolls back on error."""
     conn = get_connection(db_path, timeout_ms=timeout_ms)
     try:
-        conn.execute("BEGIN;")
+        conn.execute("BEGIN IMMEDIATE;" if immediate else "BEGIN;")
         yield conn
-        conn.commit()
+        conn.execute("COMMIT;")
     except Exception:
-        conn.rollback()
+        try:
+            conn.execute("ROLLBACK;")
+        except sqlite3.Error:
+            pass
         raise
     finally:
         conn.close()

@@ -112,9 +112,11 @@ def import_fundamentals_csv(db_path: Path, csv_path: Path, provider: str = "scre
     with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
         for row in csv.DictReader(fh):
             sym = (row.get("symbol") or row.get("isin") or "").strip()
-            as_of = (row.get("as_of_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()
+            as_of = (row.get("as_of_date") or "").strip()
             if not sym:
                 continue
+            if not as_of:
+                raise ValueError(f"Missing as_of_date for fundamental row '{sym}'.")
             upsert_fundamentals(db_path, sym, as_of, row, provider=provider)
             count += 1
     return count

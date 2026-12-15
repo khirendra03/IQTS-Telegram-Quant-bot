@@ -8,7 +8,7 @@ from iqts.core.config import load_config
 class TestConfig(unittest.TestCase):
     def test_load_default_config(self):
         cfg = load_config(config_dir=Path("config"), env_file=None, require_token=False)
-        self.assertEqual(cfg.version, "0.6.0")
+        self.assertEqual(cfg.version, "0.6.1")
         self.assertFalse(cfg.live_execution_enabled)
         self.assertEqual(cfg.rate_limit_seconds, 1.0)
         self.assertIn("2026-01-26", cfg.holidays)

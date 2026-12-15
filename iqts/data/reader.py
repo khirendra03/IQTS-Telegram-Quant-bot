@@ -1,4 +1,4 @@
-"""Read validated OHLCV series from SQLite market_bars with demo-data isolation."""
+"""Read validated OHLCV series from SQLite market_bars with exchange & demo-data isolation."""
 
 from __future__ import annotations
 
@@ -30,8 +30,9 @@ def load_daily_series(
     adjustment_status: str = "ADJUSTED",
     limit: int = 300,
     allow_demo: bool = False,
+    exchange: str | None = None,
 ) -> BarSeries | None:
-    """Load chronological daily bars; excludes synthetic_demo unless allow_demo=True."""
+    """Load chronological daily bars for a specific exchange; excludes synthetic_demo unless allow_demo=True."""
     conn = get_connection(db_path)
     try:
         sym_row = conn.execute(
@@ -41,16 +42,17 @@ def load_daily_series(
         if not sym_row:
             return None
 
+        target_exchange = (exchange or sym_row["exchange_primary"] or "NSE").upper()
         demo_clause = "" if allow_demo else "AND provider != 'synthetic_demo'"
         rows = conn.execute(
             f"""
             SELECT market_timestamp_utc, open, high, low, close, volume, data_quality_score, provider
             FROM market_bars
-            WHERE instrument_id = ? AND timeframe = '1d' AND adjustment_status = ? {demo_clause}
+            WHERE instrument_id = ? AND exchange = ? AND timeframe = '1d' AND adjustment_status = ? {demo_clause}
             ORDER BY market_timestamp_utc DESC
             LIMIT ?;
             """,
-            (instrument_id, adjustment_status, int(limit)),
+            (instrument_id, target_exchange, adjustment_status, int(limit)),
         ).fetchall()
     finally:
         conn.close()
@@ -62,7 +64,7 @@ def load_daily_series(
     return BarSeries(
         instrument_id=instrument_id,
         symbol=sym_row["nse_symbol"] or sym_row["bse_code"] or instrument_id,
-        exchange=sym_row["exchange_primary"],
+        exchange=target_exchange,
         sector=sym_row["sector"] or "Unclassified",
         timestamps_utc=[str(r["market_timestamp_utc"]) for r in rows],
         opens=[float(r["open"]) for r in rows],
@@ -75,15 +77,15 @@ def load_daily_series(
     )
 
 
-
 def load_intraday_series(
     db_path: Path,
     instrument_id: str,
     timeframe: str = "5m",
     limit: int = 150,
     allow_demo: bool = False,
+    exchange: str | None = None,
 ) -> BarSeries | None:
-    """Load chronological intraday bars (5m/15m); excludes synthetic_demo unless allow_demo=True."""
+    """Load chronological intraday bars (5m/15m) for a specific exchange."""
     conn = get_connection(db_path)
     try:
         sym_row = conn.execute(
@@ -93,16 +95,17 @@ def load_intraday_series(
         if not sym_row:
             return None
 
+        target_exchange = (exchange or sym_row["exchange_primary"] or "NSE").upper()
         demo_clause = "" if allow_demo else "AND provider != 'synthetic_demo'"
         rows = conn.execute(
             f"""
             SELECT market_timestamp_utc, open, high, low, close, volume, data_quality_score, provider
             FROM market_bars
-            WHERE instrument_id = ? AND timeframe = ? {demo_clause}
+            WHERE instrument_id = ? AND exchange = ? AND timeframe = ? {demo_clause}
             ORDER BY market_timestamp_utc DESC
             LIMIT ?;
             """,
-            (instrument_id, timeframe, int(limit)),
+            (instrument_id, target_exchange, timeframe, int(limit)),
         ).fetchall()
     finally:
         conn.close()
@@ -114,7 +117,7 @@ def load_intraday_series(
     return BarSeries(
         instrument_id=instrument_id,
         symbol=sym_row["nse_symbol"] or sym_row["bse_code"] or instrument_id,
-        exchange=sym_row["exchange_primary"],
+        exchange=target_exchange,
         sector=sym_row["sector"] or "Unclassified",
         timestamps_utc=[str(r["market_timestamp_utc"]) for r in rows],
         opens=[float(r["open"]) for r in rows],

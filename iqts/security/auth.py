@@ -9,6 +9,15 @@ from pathlib import Path
 from iqts.core.config import IQTSConfig
 from iqts.database.connection import transaction
 
+READ_ONLY_COMMANDS = frozenset({
+    "/start", "/help", "/status", "/regime", "/momentum", "/top10",
+    "/intraday", "/fundamentals", "/sentiment", "/ranker",
+    "/portfolio", "/positions", "/pnl", "/risk", "/journal",
+    "/calendar", "/universe", "/settings", "/logs", "/health",
+})
+RESEARCH_WRITE_COMMANDS = frozenset({"/syncdata", "/swing", "/scan", "/news"})
+PORTFOLIO_WRITE_COMMANDS = frozenset({"/paperbuy", "/papersell", "/backup"})
+
 
 class UserRateLimiter:
     """Simple per-user command cooldown tracker."""
@@ -42,7 +51,7 @@ def is_command_allowed(
     cfg: IQTSConfig,
     rate_limiter: UserRateLimiter | None = None,
 ) -> tuple[bool, str]:
-    """Check user allowlist, rate limit, and read-only mode restrictions."""
+    """Check user allowlist, rate limit, and centralized read-only mode restrictions."""
     if not is_authorized_user(user_id, cfg):
         return False, "UNAUTHORIZED_USER"
 
@@ -51,8 +60,15 @@ def is_command_allowed(
             return False, "RATE_LIMITED"
 
     normalized = command.split("@")[0].strip().lower()
-    if cfg.read_only_mode and normalized in {c.lower() for c in cfg.restricted_commands}:
-        return False, "READ_ONLY_MODE_RESTRICTED"
+    if cfg.read_only_mode:
+        blocked = (
+            RESEARCH_WRITE_COMMANDS
+            | PORTFOLIO_WRITE_COMMANDS
+            | {c.lower() for c in cfg.restricted_commands}
+        )
+        allowed_ro = READ_ONLY_COMMANDS | {c.lower() for c in cfg.read_only_commands}
+        if normalized in blocked or normalized not in allowed_ro:
+            return False, "READ_ONLY_MODE_RESTRICTED"
 
     return True, "ALLOWED"
 

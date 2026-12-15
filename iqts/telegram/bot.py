@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -183,13 +184,14 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
     async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/status", cfg, limiter):
             return
-        await update.effective_message.reply_text(format_status_dashboard(cfg))
+        await update.effective_message.reply_text(await asyncio.to_thread(format_status_dashboard, cfg))
 
     async def syncdata_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/syncdata", cfg, limiter):
             return
         await update.effective_message.reply_text("Syncing NSE market data...")
-        rep = sync_all_market_data(
+        rep = await asyncio.to_thread(
+            sync_all_market_data,
             cfg.db_path,
             holidays=cfg.holidays,
             google_sheet_csv_url=cfg.google_finance_sheet_csv_url,
@@ -393,7 +395,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         except ValueError:
             await update.effective_message.reply_text("Invalid numeric price arguments.")
             return
-        res = execute_paper_buy(cfg.db_path, cfg.risk_policy, sym, entry, sl, tgt)
+        res = await asyncio.to_thread(execute_paper_buy, cfg.db_path, cfg.risk_policy, sym, entry, sl, tgt)
         await update.effective_message.reply_text(res.message)
 
     async def papersell_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

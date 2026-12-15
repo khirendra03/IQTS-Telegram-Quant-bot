@@ -1,8 +1,9 @@
-"""Portfolio Risk Manager and Position Sizer for IQTS (Section 5.3 & 5.4)."""
+"""Portfolio Risk Manager and Position Sizer for IQTS (Audited v0.6.1)."""
 
 from __future__ import annotations
 
 import math
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ class RiskDecision:
     planned_risk_inr: float
     open_positions_count: int
     max_correlation: float | None
+    correlation_status: str = "NOT_APPLICABLE"  # NOT_APPLICABLE, PASS, FAIL, UNKNOWN
     rejection_reasons: list[str] = field(default_factory=list)
 
 
@@ -79,7 +81,8 @@ def compute_max_pair_correlation(
     return round(max_corr, 3) if max_corr is not None else None
 
 
-def evaluate_buy_risk(
+def evaluate_buy_risk_with_conn(
+    conn: sqlite3.Connection,
     db_path: Path,
     risk_policy: dict[str, Any],
     symbol: str,
@@ -88,8 +91,9 @@ def evaluate_buy_risk(
     cash_available_inr: float,
     total_equity_inr: float,
     max_corr_threshold: float = 0.80,
+    allow_unknown_correlation: bool = False,
 ) -> RiskDecision:
-    """Enforce position sizing, cash reserve, max positions, duplicate block, and correlation."""
+    """Evaluate buy risk using an active SQLite connection (for atomic transactions)."""
     cap = risk_policy.get("capital_policy", {})
     reserve = float(cap.get("cash_reserve_inr", 2000.0))
     max_pos = int(cap.get("max_positions", 2))
@@ -100,7 +104,13 @@ def evaluate_buy_risk(
     max_agg_risk = float(cap.get("max_aggregate_stop_risk_inr", 300.0))
 
     reasons: list[str] = []
-    if entry_price <= 0 or stop_loss <= 0 or stop_loss >= entry_price:
+    if (
+        not math.isfinite(entry_price)
+        or not math.isfinite(stop_loss)
+        or entry_price <= 0
+        or stop_loss <= 0
+        or stop_loss >= entry_price
+    ):
         return RiskDecision(
             approved=False,
             quantity=0,
@@ -108,16 +118,13 @@ def evaluate_buy_risk(
             planned_risk_inr=0.0,
             open_positions_count=0,
             max_correlation=None,
+            correlation_status="NOT_APPLICABLE",
             rejection_reasons=["INVALID_ENTRY_OR_STOP"],
         )
 
-    conn = get_connection(db_path)
-    try:
-        open_rows = conn.execute(
-            "SELECT symbol, quantity, avg_entry_price, stop_loss FROM positions WHERE status = 'OPEN';"
-        ).fetchall()
-    finally:
-        conn.close()
+    open_rows = conn.execute(
+        "SELECT symbol, quantity, avg_entry_price, stop_loss FROM positions WHERE status = 'OPEN';"
+    ).fetchall()
 
     open_syms = [str(r["symbol"]).upper() for r in open_rows]
     open_count = len(open_rows)
@@ -132,8 +139,17 @@ def evaluate_buy_risk(
         reasons.append("MAX_POSITIONS_REACHED")
 
     max_corr = compute_max_pair_correlation(db_path, symbol, open_syms)
-    if max_corr is not None and max_corr >= max_corr_threshold:
+    if not open_syms:
+        corr_status = "NOT_APPLICABLE"
+    elif max_corr is None:
+        corr_status = "UNKNOWN"
+        if not allow_unknown_correlation:
+            reasons.append("UNKNOWN_CORRELATION")
+    elif max_corr >= max_corr_threshold:
+        corr_status = "FAIL"
         reasons.append(f"HIGH_CORRELATION_{max_corr:.2f}")
+    else:
+        corr_status = "PASS"
 
     risk_per_share = entry_price - stop_loss
     allowed_trade_risk = min(total_equity_inr * risk_pct, max_risk_trade)
@@ -165,5 +181,36 @@ def evaluate_buy_risk(
         planned_risk_inr=planned_risk if not reasons else 0.0,
         open_positions_count=open_count,
         max_correlation=max_corr,
+        correlation_status=corr_status,
         rejection_reasons=reasons,
     )
+
+
+def evaluate_buy_risk(
+    db_path: Path,
+    risk_policy: dict[str, Any],
+    symbol: str,
+    entry_price: float,
+    stop_loss: float,
+    cash_available_inr: float,
+    total_equity_inr: float,
+    max_corr_threshold: float = 0.80,
+    allow_unknown_correlation: bool = False,
+) -> RiskDecision:
+    """Enforce position sizing, cash reserve, max positions, duplicate block, and correlation."""
+    conn = get_connection(db_path)
+    try:
+        return evaluate_buy_risk_with_conn(
+            conn=conn,
+            db_path=db_path,
+            risk_policy=risk_policy,
+            symbol=symbol,
+            entry_price=entry_price,
+            stop_loss=stop_loss,
+            cash_available_inr=cash_available_inr,
+            total_equity_inr=total_equity_inr,
+            max_corr_threshold=max_corr_threshold,
+            allow_unknown_correlation=allow_unknown_correlation,
+        )
+    finally:
+        conn.close()

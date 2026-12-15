@@ -94,7 +94,7 @@ def import_ohlcv_csv(
                         adjustment_status, provider, data_quality_status,
                         data_quality_score, source_reference, retrieved_at_utc
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(instrument_id, timeframe, market_timestamp_utc, adjustment_status)
+                    ON CONFLICT(instrument_id, exchange, timeframe, market_timestamp_utc, adjustment_status)
                     DO UPDATE SET
                         open = excluded.open,
                         high = excluded.high,

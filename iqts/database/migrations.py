@@ -324,11 +324,81 @@ MIGRATIONS: tuple[Migration, ...] = (
         );
         """,
     ),
+    Migration(
+        version=5,
+        name="005_v061_hardening",
+        sql="""
+        ALTER TABLE positions ADD COLUMN entry_charges_paise INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE positions ADD COLUMN remaining_entry_charges_paise INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE trade_history ADD COLUMN entry_charges_paise INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE trade_history ADD COLUMN exit_charges_paise INTEGER NOT NULL DEFAULT 0;
+
+        CREATE TABLE IF NOT EXISTS market_bars_v061 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            instrument_id TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            market_timestamp_utc TEXT NOT NULL,
+            open REAL NOT NULL,
+            high REAL NOT NULL,
+            low REAL NOT NULL,
+            close REAL NOT NULL,
+            volume REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'INR',
+            adjustment_status TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            data_quality_status TEXT NOT NULL,
+            data_quality_score INTEGER NOT NULL,
+            source_reference TEXT,
+            retrieved_at_utc TEXT NOT NULL,
+            UNIQUE(instrument_id, exchange, timeframe, market_timestamp_utc, adjustment_status),
+            FOREIGN KEY (instrument_id) REFERENCES symbols(instrument_id)
+        );
+
+        INSERT OR IGNORE INTO market_bars_v061 (
+            id, instrument_id, exchange, timeframe, market_timestamp_utc,
+            open, high, low, close, volume, currency, adjustment_status,
+            provider, data_quality_status, data_quality_score, source_reference, retrieved_at_utc
+        )
+        SELECT
+            id, instrument_id, exchange, timeframe, market_timestamp_utc,
+            open, high, low, close, volume, currency, adjustment_status,
+            provider, data_quality_status, data_quality_score, source_reference, retrieved_at_utc
+        FROM market_bars;
+
+        DROP TABLE market_bars;
+        ALTER TABLE market_bars_v061 RENAME TO market_bars;
+
+        CREATE INDEX IF NOT EXISTS idx_bars_lookup
+            ON market_bars(instrument_id, exchange, timeframe, market_timestamp_utc);
+        """,
+    ),
 )
 
 
+def _split_sql_statements(sql: str) -> list[str]:
+    """Split SQL script into individual complete statements without implicit commits."""
+    stmts: list[str] = []
+    buf: list[str] = []
+    for line in sql.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        buf.append(line)
+        candidate = "\n".join(buf)
+        if sqlite3.complete_statement(candidate):
+            cleaned = candidate.strip()
+            if cleaned:
+                stmts.append(cleaned)
+            buf = []
+    leftover = "\n".join(buf).strip()
+    if leftover:
+        stmts.append(leftover)
+    return stmts
+
+
 def run_migrations(db_path: Path) -> list[str]:
-    """Apply all pending SQLite migrations in order and return applied migration names."""
+    """Apply all pending SQLite migrations atomically in order."""
     conn: sqlite3.Connection = get_connection(db_path)
     applied_now: list[str] = []
     try:
@@ -347,12 +417,18 @@ def run_migrations(db_path: Path) -> list[str]:
         for mig in MIGRATIONS:
             if mig.version in applied_versions:
                 continue
-            with conn:
-                conn.executescript(mig.sql)
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                for stmt in _split_sql_statements(mig.sql):
+                    conn.execute(stmt)
                 conn.execute(
                     "INSERT INTO schema_migrations (version, name, applied_at_utc) VALUES (?, ?, ?);",
                     (mig.version, mig.name, datetime.now(timezone.utc).isoformat()),
                 )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
             applied_now.append(mig.name)
     finally:
         conn.close()

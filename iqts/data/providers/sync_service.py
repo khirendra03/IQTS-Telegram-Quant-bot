@@ -23,12 +23,13 @@ class SyncReport:
     google_finance_rejected: int
 
 
-def _yahoo_ticker(symbol: str, instrument_type: str) -> str:
+def _yahoo_ticker(symbol: str, instrument_type: str, exchange: str = "NSE") -> str:
     if instrument_type == "INDEX" or symbol == "NIFTY50":
         return "^NSEI"
     if symbol.endswith((".NS", ".BO")):
         return symbol
-    return f"{symbol}.NS"
+    suffix = ".BO" if exchange.upper() == "BSE" else ".NS"
+    return f"{symbol}{suffix}"
 
 
 def _fetch_yahoo_chart(instrument_id: str, ticker: str, exchange: str, range_str: str = "1y") -> list[OHLCVBar]:
@@ -40,31 +41,44 @@ def _fetch_yahoo_chart(instrument_id: str, ticker: str, exchange: str, range_str
     result = payload["chart"]["result"][0]
     timestamps = result.get("timestamp", [])
     quote = result["indicators"]["quote"][0]
-    adj = result["indicators"].get("adjclose", [{}])[0].get("adjclose")
+    adj_list = result["indicators"].get("adjclose", [{}])
+    adj = adj_list[0].get("adjclose") if adj_list else None
 
     bars: list[OHLCVBar] = []
     for i, ts_sec in enumerate(timestamps):
         o = quote["open"][i]
         h = quote["high"][i]
         l = quote["low"][i]
-        c = adj[i] if (adj and i < len(adj) and adj[i] is not None) else quote["close"][i]
+        raw_c = quote["close"][i]
         v = quote["volume"][i] or 0
-        if None in (o, h, l, c):
+        if None in (o, h, l, raw_c):
             continue
+
+        o_f, h_f, l_f, c_f = float(o), float(h), float(l), float(raw_c)
+        adj_status = "RAW"
+        if adj and i < len(adj) and adj[i] is not None and c_f > 0:
+            adj_c = float(adj[i])
+            factor = adj_c / c_f
+            o_f = round(o_f * factor, 4)
+            h_f = round(h_f * factor, 4)
+            l_f = round(l_f * factor, 4)
+            c_f = round(adj_c, 4)
+            adj_status = "ADJUSTED"
+
         ist_date = datetime.fromtimestamp(ts_sec, tz=timezone.utc).astimezone(IST).date()
         norm_utc = datetime(ist_date.year, ist_date.month, ist_date.day, 15, 30, tzinfo=IST).astimezone(timezone.utc)
         bars.append(
             OHLCVBar(
                 instrument_id=instrument_id,
-                exchange=exchange,
+                exchange=exchange.upper(),
                 timeframe="1d",
                 market_timestamp_utc=norm_utc,
-                open=float(o),
-                high=float(h),
-                low=float(l),
-                close=float(c),
+                open=o_f,
+                high=h_f,
+                low=l_f,
+                close=c_f,
                 volume=float(v),
-                adjustment_status="ADJUSTED",
+                adjustment_status=adj_status,
                 provider="yahoo_chart_research",
                 source_reference=ticker,
             )
@@ -82,10 +96,11 @@ def sync_all_market_data(
     now_utc = datetime.now(timezone.utc).isoformat()
 
     for inst in list_instruments(db_path, liquid_only=True):
-        sym = inst.nse_symbol or inst.instrument_id
-        ticker = _yahoo_ticker(sym, inst.instrument_type)
+        exch = inst.exchange_primary.upper()
+        sym = (inst.bse_code if exch == "BSE" and inst.bse_code else inst.nse_symbol) or inst.instrument_id
+        ticker = _yahoo_ticker(sym, inst.instrument_type, exchange=exch)
         try:
-            bars = _fetch_yahoo_chart(inst.instrument_id, ticker, inst.exchange_primary)
+            bars = _fetch_yahoo_chart(inst.instrument_id, ticker, exch)
         except Exception:
             yahoo_failed += 1
             continue
@@ -103,7 +118,7 @@ def sync_all_market_data(
                             adjustment_status, provider, data_quality_status,
                             data_quality_score, source_reference, retrieved_at_utc
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(instrument_id, timeframe, market_timestamp_utc, adjustment_status)
+                        ON CONFLICT(instrument_id, exchange, timeframe, market_timestamp_utc, adjustment_status)
                         DO UPDATE SET
                             open = excluded.open, high = excluded.high, low = excluded.low,
                             close = excluded.close, volume = excluded.volume,

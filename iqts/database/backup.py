@@ -88,3 +88,29 @@ def create_backup(
         android_copy_path=android_copy,
         pruned_local=pruned_local,
     )
+
+
+def verify_backup_restore(backup_path: Path) -> bool:
+    """Verify SHA-256 sidecar (if present), SQLite integrity_check, and core tables."""
+    if not backup_path.exists():
+        return False
+    sha_file = backup_path.parent / f"{backup_path.name}.sha256"
+    if sha_file.exists():
+        expected = sha_file.read_text(encoding="utf-8").strip().split()[0]
+        if compute_sha256(backup_path) != expected:
+            return False
+
+    conn = sqlite3.connect(str(backup_path))
+    try:
+        integrity = conn.execute("PRAGMA integrity_check;").fetchone()
+        if not integrity or str(integrity[0]).lower() != "ok":
+            return False
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';").fetchall()
+        }
+        return {"schema_migrations", "symbols"}.issubset(tables)
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
