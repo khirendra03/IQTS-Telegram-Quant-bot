@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import email.utils
 import hashlib
 import urllib.parse
 import urllib.request
@@ -52,6 +53,27 @@ def classify_headline(headline: str) -> tuple[str, str, float]:
     return cat, "NEUTRAL", 0.50
 
 
+def normalize_rss_pubdate(raw: str | None) -> str:
+    """Parse RFC 2822 / ISO RSS pubDate to UTC ISO-8601, or 'UNKNOWN' if missing/unparseable."""
+    if not raw or not raw.strip():
+        return "UNKNOWN"
+    text = raw.strip()
+    try:
+        dt = email.utils.parsedate_to_datetime(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    except Exception:
+        pass
+    try:
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    except Exception:
+        return "UNKNOWN"
+
+
 def parse_rss_xml(db_path: Path, xml_text: str, source_label: str = "google_news_rss") -> list[ClassifiedNews]:
     root = ET.fromstring(xml_text)
     instruments = list_instruments(db_path, liquid_only=False)
@@ -61,7 +83,8 @@ def parse_rss_xml(db_path: Path, xml_text: str, source_label: str = "google_news
     for item in root.findall(".//item"):
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
-        pub_raw = (item.findtext("pubDate") or now_utc).strip()
+        pub_raw = (item.findtext("pubDate") or "").strip()
+        pub_utc = normalize_rss_pubdate(pub_raw)
         if not title:
             continue
 
@@ -82,7 +105,7 @@ def parse_rss_xml(db_path: Path, xml_text: str, source_label: str = "google_news
             category=cat,
             sentiment=sent,
             confidence=round(conf, 2),
-            published_at_utc=pub_raw,
+            published_at_utc=pub_utc,
             source_url=link,
         )
         results.append(cn)
@@ -92,8 +115,8 @@ def parse_rss_xml(db_path: Path, xml_text: str, source_label: str = "google_news
                 """
                 INSERT OR IGNORE INTO news_items (
                     news_id, instrument_id, symbol, headline, source,
-                    published_at_utc, category, sentiment, confidence, source_url, created_at_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    published_at_utc, published_at_raw, category, sentiment, confidence, source_url, created_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     cn.news_id,
@@ -102,6 +125,7 @@ def parse_rss_xml(db_path: Path, xml_text: str, source_label: str = "google_news
                     cn.headline,
                     cn.source,
                     cn.published_at_utc,
+                    pub_raw or None,
                     cn.category,
                     cn.sentiment,
                     cn.confidence,

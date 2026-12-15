@@ -1,9 +1,9 @@
-"""Holiday-aware JobQueue market-session scheduler and /health diagnostics (v1.0.1)."""
+"""Holiday-aware JobQueue market-session scheduler and /health diagnostics (v1.1.0)."""
 
 from __future__ import annotations
 
 import shutil
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -14,16 +14,45 @@ from iqts.database.backup import compute_sha256, verify_backup_restore
 from iqts.database.connection import get_connection, transaction
 
 
-def acquire_job_lock(db_path: Path, job_name: str, run_date_ist: str) -> bool:
-    """Acquire idempotent daily job lock in SQLite. Returns False if already completed/running today."""
-    now_utc = datetime.now(timezone.utc).isoformat()
+def acquire_job_lock(
+    db_path: Path,
+    job_name: str,
+    run_date_ist: str,
+    stale_after_minutes: int = 30,
+) -> bool:
+    """Acquire idempotent daily job lock in SQLite, recovering stale RUNNING locks."""
+    now_dt = datetime.now(timezone.utc)
+    now_utc = now_dt.isoformat()
     with transaction(db_path, immediate=True) as conn:
         existing = conn.execute(
-            "SELECT status FROM job_runs WHERE job_name = ? AND run_date_ist = ?;",
+            "SELECT status, started_at_utc FROM job_runs WHERE job_name = ? AND run_date_ist = ?;",
             (job_name, run_date_ist),
         ).fetchone()
-        if existing and str(existing["status"]) in {"COMPLETED", "RUNNING"}:
-            return False
+        if existing:
+            st = str(existing["status"])
+            if st == "COMPLETED":
+                return False
+            if st == "RUNNING":
+                started_raw = str(existing["started_at_utc"] or "")
+                is_stale = False
+                if started_raw:
+                    try:
+                        started_dt = datetime.fromisoformat(started_raw)
+                        if started_dt.tzinfo is None:
+                            started_dt = started_dt.replace(tzinfo=timezone.utc)
+                        if (now_dt - started_dt) >= timedelta(minutes=stale_after_minutes):
+                            is_stale = True
+                    except Exception:
+                        is_stale = True
+                if not is_stale:
+                    return False
+                conn.execute(
+                    """
+                    INSERT INTO audit_log (actor_user_id, action, status, details, created_at_utc)
+                    VALUES (NULL, 'STALE_LOCK_RECOVERED', 'RECOVERED', ?, ?);
+                    """,
+                    (f"Recovered stale RUNNING lock for {job_name} on {run_date_ist} (started {started_raw})", now_utc),
+                )
         conn.execute(
             """
             INSERT INTO job_runs (job_name, run_date_ist, status, details, started_at_utc, finished_at_utc)

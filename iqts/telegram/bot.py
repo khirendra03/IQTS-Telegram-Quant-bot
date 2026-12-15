@@ -1,4 +1,4 @@
-"""Private Telegram bot interface for IQTS v1.0.1."""
+"""Telegram bot command handlers, authorization, rate limiting, and UI callbacks (v1.1.0)."""
 
 from __future__ import annotations
 

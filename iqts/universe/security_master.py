@@ -116,6 +116,10 @@ def resolve_symbol_with_exchange(db_path: Path, query: str | None) -> tuple[Inst
     inst = _resolve_by_token(db_path, token)
     if not inst:
         return None, inferred_exch
+    if inferred_exch == "BSE" and not inst.bse_code:
+        return None, "BSE"
+    if inferred_exch == "NSE" and not inst.nse_symbol:
+        return None, "NSE"
     return inst, (inferred_exch or inst.exchange_primary)
 
 
@@ -197,6 +201,67 @@ def list_instruments(db_path: Path, liquid_only: bool = False) -> list[Instrumen
             sql += " AND is_liquid_universe = 1"
         sql += " ORDER BY nse_symbol ASC, company_name ASC;"
         rows = conn.execute(sql).fetchall()
+    finally:
+        conn.close()
+    return [
+        Instrument(
+            instrument_id=r["instrument_id"],
+            isin=r["isin"],
+            company_name=r["company_name"],
+            nse_symbol=r["nse_symbol"],
+            bse_code=r["bse_code"],
+            exchange_primary=r["exchange_primary"],
+            segment=r["segment"],
+            instrument_type=r["instrument_type"],
+            sector=r["sector"],
+            lot_size=int(r["lot_size"]),
+            is_liquid_universe=bool(r["is_liquid_universe"]),
+            trading_status=r["trading_status"],
+        )
+        for r in rows
+    ]
+
+
+def record_universe_membership(
+    db_path: Path,
+    universe_name: str,
+    instrument_id: str,
+    effective_from: str,
+    effective_to: str | None = None,
+    source_reference: str | None = None,
+) -> None:
+    """Record a point-in-time historical universe membership interval (YYYY-MM-DD)."""
+    now_utc = datetime.now(timezone.utc).isoformat()
+    with transaction(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO universe_membership (
+                universe_name, instrument_id, effective_from, effective_to, source_reference, created_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(universe_name, instrument_id, effective_from) DO UPDATE SET
+                effective_to = excluded.effective_to,
+                source_reference = COALESCE(excluded.source_reference, universe_membership.source_reference);
+            """,
+            (universe_name.strip().upper(), instrument_id, effective_from, effective_to, source_reference, now_utc),
+        )
+
+
+def get_universe_as_of(db_path: Path, universe_name: str, as_of_date: str) -> list[Instrument]:
+    """Return active instruments belonging to `universe_name` on `as_of_date` (YYYY-MM-DD)."""
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT s.* FROM symbols s
+            INNER JOIN universe_membership u ON s.instrument_id = u.instrument_id
+            WHERE UPPER(u.universe_name) = ?
+              AND u.effective_from <= ?
+              AND (u.effective_to IS NULL OR u.effective_to >= ?)
+              AND s.trading_status = 'ACTIVE'
+            ORDER BY s.nse_symbol ASC, s.company_name ASC;
+            """,
+            (universe_name.strip().upper(), as_of_date, as_of_date),
+        ).fetchall()
     finally:
         conn.close()
     return [

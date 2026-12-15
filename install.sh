@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== IQTS Telegram Quant Assistant v0.2.1 Installer ==="
+echo "=== IQTS Telegram Quant Assistant v1.1.0 Installer ==="
 
 IS_TERMUX=false
 if [[ -n "${TERMUX_VERSION:-}" ]] || [[ "${PREFIX:-}" == *"com.termux"* ]]; then

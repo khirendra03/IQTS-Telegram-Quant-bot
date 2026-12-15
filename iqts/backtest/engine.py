@@ -1,4 +1,4 @@
-"""Chronological Event-Driven Portfolio Backtester (integer paise, zero look-ahead, v1.0.1)."""
+"""Chronological Event-Driven Portfolio Backtester (integer paise, zero look-ahead, v1.1.0)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from iqts.data.calendar import IST
 from iqts.data.reader import BarSeries, load_daily_series
 from iqts.execution.charges import calculate_charges
 from iqts.indicators.technical import atr, date_aligned_relative_strength, ema, prior_donchian_high, relative_volume
-from iqts.universe.security_master import list_instruments, resolve_symbol
+from iqts.universe.security_master import get_universe_as_of, list_instruments, resolve_symbol
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,7 @@ def run_portfolio_backtest(
     dp_charge_paise: int | None = None,
     series_override: dict[str, BarSeries] | None = None,
     bench_override: BarSeries | None = None,
+    universe_name: str | None = None,
 ) -> BacktestResult:
     """Run deterministic chronological portfolio backtest with historical charges."""
     scfg = strategy_cfg or {}
@@ -328,8 +329,15 @@ def run_portfolio_backtest(
             b_ts = bench_series.timestamps_utc[: b_end + 1] if (bench_series and b_end is not None) else None
             b_cl = bench_series.closes[: b_end + 1] if (bench_series and b_end is not None) else None
 
+            pit_allowed: set[str] | None = None
+            if universe_name and series_override is None:
+                pit_insts = get_universe_as_of(db_path, universe_name, d_str)
+                pit_allowed = {(i.nse_symbol or i.bse_code or i.instrument_id).upper() for i in pit_insts}
+
             for sym, s in all_series.items():
                 if sym in open_positions:
+                    continue
+                if pit_allowed is not None and sym.upper() not in pit_allowed:
                     continue
                 b_idx = date_index[sym].get(d_str)
                 if b_idx is None or (b_idx + 1) < max(ema_slow_p, rs_days + 1):

@@ -109,10 +109,10 @@ class TestP0RemediationV101(unittest.TestCase):
 
     def test_version_consistency(self) -> None:
         cfg = load_config(config_dir=Path("config"), env_file=None, require_token=False)
-        self.assertEqual(__version__, "1.0.1")
-        self.assertEqual(cfg.version, "1.0.1")
+        self.assertEqual(__version__, "1.1.0")
+        self.assertEqual(cfg.version, "1.1.0")
         pyproj = Path("pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "1.0.1"', pyproj)
+        self.assertIn('version = "1.1.0"', pyproj)
 
 
 if __name__ == "__main__":

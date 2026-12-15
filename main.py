@@ -1,4 +1,4 @@
-"""Entry point for IQTS Telegram Quant Assistant v0.2.1."""
+"""Entry point for IQTS Telegram Quant Assistant v1.1.0."""
 
 from __future__ import annotations
 

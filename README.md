@@ -1,4 +1,4 @@
-# IQTS Telegram Quant Assistant (v1.0.1)
+# IQTS Telegram Quant Assistant (v1.1.0)
 
 Termux-first quantitative research, event-driven backtesting, signal-generation, and paper-trading platform for Indian markets (**NSE + BSE**, `INR`, `Asia/Kolkata`), controlled via a private single-owner Telegram bot with mobile-first HTML cards.
 
@@ -11,6 +11,8 @@ bash install.sh
 nano .env   # Set TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_IDS
 bash scripts/run_supervised.sh
 ```
+
+Google Colab Launcher (with Google Drive persistence): `notebooks/IQTS_Colab_Launcher.ipynb`
 
 Optional Read-Only Local Web Dashboard (`http://127.0.0.1:8765`):
 
@@ -25,7 +27,7 @@ python3 -m scripts.run_dashboard
 - **Yahoo Chart & Google Sheets (`=GOOGLEFINANCE`)**: Research sync via `/syncdata` (proportional OHLC adjustment scaling, `.NS`/`.BO` routing).
 - **Synthetic Demo Data (Testing Only)**: Isolated in `iqts_demo.db` (`python3 -m scripts.load_sample_data`), never mixed into production scans.
 
-## Telegram Commands (v1.0.1)
+## Telegram Commands (v1.1.0)
 - **System & Diagnostics**: `/start`, `/help`, `/status`, `/health`, `/calendar`, `/universe`, `/settings`, `/logs`, `/backup`
 - **Data Ingestion**: `/syncdata`, `/importudiff <zip_path>`, `/importbse <path>`, `/importfo <zip_path>`
 - **Scanners, Breadth & Backtesting**: `/regime`, `/breadth`, `/swing` (paginated HTML cards with Approve/Reject & Paper Buy), `/momentum`, `/top10`, `/scan`, `/backtest [DAYS]`, `/walkforward [TRAIN] [TEST]`, `/intraday [5m|15m]` (`RESEARCH_ONLY`)

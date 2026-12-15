@@ -9,6 +9,8 @@ from typing import Any
 
 import yaml
 
+from iqts.core.runtime import resolve_runtime_paths
+
 try:
     from dotenv import load_dotenv
 except ImportError:  # pragma: no cover
@@ -30,6 +32,7 @@ class IQTSConfig:
     log_dir: Path
     read_only_mode: bool
     termux_notifications: bool
+    runtime_env: str = "LOCAL"
     rate_limit_seconds: float = 1.0
     heartbeat_interval_minutes: int = 15
     max_local_backups: int = 14
@@ -99,12 +102,13 @@ def load_config(
     if require_token and not allowed_ids:
         raise ValueError("TELEGRAM_ALLOWED_USER_IDS must contain at least one numeric Telegram user ID.")
 
-    db_path = _expand_path(os.environ.get("IQTS_DB_PATH", ""), "~/.iqts/iqts.db")
-    backup_dir = _expand_path(os.environ.get("IQTS_BACKUP_DIR", ""), "~/.iqts/backups")
+    rt = resolve_runtime_paths()
+    db_path = _expand_path(os.environ.get("IQTS_DB_PATH", ""), str(rt.db_path))
+    backup_dir = _expand_path(os.environ.get("IQTS_BACKUP_DIR", ""), str(rt.backup_dir))
     android_backup_dir = _expand_path(
-        os.environ.get("IQTS_ANDROID_BACKUP_DIR", ""), "/sdcard/IQTS_backups"
+        os.environ.get("IQTS_ANDROID_BACKUP_DIR", ""), str(rt.android_backup_dir)
     )
-    log_dir = _expand_path(os.environ.get("IQTS_LOG_DIR", ""), "~/.iqts/logs")
+    log_dir = _expand_path(os.environ.get("IQTS_LOG_DIR", ""), str(rt.log_dir))
 
     read_only = os.environ.get("IQTS_READ_ONLY_MODE", "false").strip().lower() in {
         "1", "true", "yes", "on"
@@ -115,7 +119,7 @@ def load_config(
 
     return IQTSConfig(
         app_name=str(app_sec.get("name", "IQTS Telegram Quant Assistant")),
-        version=str(app_sec.get("version", "1.0.1")),
+        version=str(app_sec.get("version", "1.1.0")),
         timezone=os.environ.get("IQTS_TIMEZONE", str(app_sec.get("timezone", "Asia/Kolkata"))),
         live_execution_enabled=False,
         telegram_bot_token=token,
@@ -126,6 +130,7 @@ def load_config(
         log_dir=log_dir,
         read_only_mode=read_only,
         termux_notifications=termux_notif,
+        runtime_env=rt.env_name,
         rate_limit_seconds=float(tg_sec.get("rate_limit_seconds", 1.0)),
         heartbeat_interval_minutes=int(tg_sec.get("heartbeat_interval_minutes", 15)),
         max_local_backups=int(mkt_sec.get("max_local_backups", 14)),

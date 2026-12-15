@@ -1,4 +1,4 @@
-"""Portfolio Risk Manager and Position Sizer for IQTS (Audited v1.0.1)."""
+"""Portfolio Risk Manager and Position Sizer for IQTS (Audited v1.1.0)."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ class RiskDecision:
     rejection_reasons: list[str] = field(default_factory=list)
     estimated_cost_inr: float = 0.0
     total_effective_risk_inr: float = 0.0
+    stressed_gap_risk_inr: float = 0.0
 
 
 def _pearson_correlation(xs: list[float], ys: list[float]) -> float | None:
@@ -189,6 +190,7 @@ def evaluate_buy_risk_with_conn(
     planned_risk = round(qty * nominal_risk_per_share, 2)
     est_cost = round((qty * cost_per_share) + (dp_fee if qty > 0 else 0.0), 2)
     eff_risk = round(planned_risk + est_cost, 2)
+    stressed_gap_risk = round(planned_risk * 1.5 + est_cost, 2)
 
     return RiskDecision(
         approved=(len(reasons) == 0 and qty > 0),
@@ -201,6 +203,7 @@ def evaluate_buy_risk_with_conn(
         rejection_reasons=reasons,
         estimated_cost_inr=est_cost if not reasons else 0.0,
         total_effective_risk_inr=eff_risk if not reasons else 0.0,
+        stressed_gap_risk_inr=stressed_gap_risk if not reasons else 0.0,
     )
 
 

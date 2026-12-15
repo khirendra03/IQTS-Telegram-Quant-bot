@@ -487,6 +487,28 @@ MIGRATIONS: tuple[Migration, ...] = (
             ON price_alerts(status, symbol);
         """,
     ),
+    Migration(
+        version=9,
+        name="009_v110_pit_universe_and_news_raw",
+        sql="""
+        ALTER TABLE news_items ADD COLUMN published_at_raw TEXT;
+
+        CREATE TABLE IF NOT EXISTS universe_membership (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            universe_name TEXT NOT NULL,
+            instrument_id TEXT NOT NULL,
+            effective_from TEXT NOT NULL,
+            effective_to TEXT,
+            source_reference TEXT,
+            created_at_utc TEXT NOT NULL,
+            UNIQUE(universe_name, instrument_id, effective_from),
+            FOREIGN KEY (instrument_id) REFERENCES symbols(instrument_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_universe_membership_lookup
+            ON universe_membership(universe_name, effective_from, effective_to);
+        """,
+    ),
 )
 
 

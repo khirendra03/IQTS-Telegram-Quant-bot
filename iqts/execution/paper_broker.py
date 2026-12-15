@@ -1,4 +1,4 @@
-"""Atomic Paper Trading Broker using integer paise accounting (Audited v1.0.1)."""
+"""Atomic Paper Trading Broker using integer paise accounting (Audited v1.1.0)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 from iqts.database.connection import transaction
 from iqts.execution.charges import calculate_delivery_charges
 from iqts.risk.manager import evaluate_buy_risk_with_conn
-from iqts.universe.security_master import resolve_symbol_with_exchange
+from iqts.universe.security_master import normalize_symbol_token, resolve_symbol_with_exchange
 
 
 @dataclass(frozen=True)
@@ -190,7 +190,7 @@ def execute_paper_buy(
         conn.execute(
             """
             INSERT INTO strategies (strategy_id, name, version, engine_type, eligibility, config_json, updated_at_utc)
-            VALUES (?, ?, '1.0.1', 'SWING', 'PAPER_ELIGIBLE', '{}', ?)
+            VALUES (?, ?, '1.1.0', 'SWING', 'PAPER_ELIGIBLE', '{}', ?)
             ON CONFLICT(strategy_id) DO NOTHING;
             """,
             (strategy_id, strategy_id, now_utc),
@@ -261,8 +261,16 @@ def execute_paper_sell(
     if not math.isfinite(slippage_bps) or slippage_bps < 0:
         return PaperExecutionResult(False, "Slippage must be finite and non-negative.", symbol=symbol)
 
-    inst_sell, _ = resolve_symbol_with_exchange(db_path, symbol)
-    canonical_sym = (inst_sell.nse_symbol or inst_sell.bse_code) if inst_sell else symbol.strip().upper().removeprefix("NSE:").removeprefix("BSE:").removesuffix(".NS").removesuffix(".BO")
+    clean_tok, explicit_exch = normalize_symbol_token(symbol)
+    inst_sell, resolved_exch = resolve_symbol_with_exchange(db_path, symbol)
+    if explicit_exch and not inst_sell:
+        return PaperExecutionResult(
+            False,
+            f"Unknown symbol '{symbol}' on exchange {explicit_exch}.",
+            symbol=clean_tok,
+        )
+    canonical_sym = (inst_sell.nse_symbol or inst_sell.bse_code) if inst_sell else clean_tok
+    target_exch = explicit_exch or resolved_exch
     order_id = f"ORD-{uuid.uuid4().hex[:10].upper()}"
     fill_id = f"FIL-{uuid.uuid4().hex[:10].upper()}"
     trade_id = f"TRD-{uuid.uuid4().hex[:10].upper()}"
@@ -270,12 +278,19 @@ def execute_paper_sell(
 
     with transaction(db_path, immediate=True) as conn:
         _ensure_paper_account_conn(conn, risk_policy)
-        pos = conn.execute(
-            "SELECT * FROM positions WHERE UPPER(symbol) = ? AND status = 'OPEN' LIMIT 1;",
-            (canonical_sym,),
-        ).fetchone()
+        if explicit_exch and target_exch:
+            pos = conn.execute(
+                "SELECT * FROM positions WHERE UPPER(symbol) = ? AND UPPER(exchange) = ? AND status = 'OPEN' LIMIT 1;",
+                (canonical_sym.upper(), target_exch.upper()),
+            ).fetchone()
+        else:
+            pos = conn.execute(
+                "SELECT * FROM positions WHERE UPPER(symbol) = ? AND status = 'OPEN' LIMIT 1;",
+                (canonical_sym.upper(),),
+            ).fetchone()
         if not pos:
-            return PaperExecutionResult(False, f"No open paper position for {canonical_sym}.", symbol=canonical_sym)
+            msg_exch = f" ({target_exch})" if explicit_exch else ""
+            return PaperExecutionResult(False, f"No open paper position for {canonical_sym}{msg_exch}.", symbol=canonical_sym)
 
         held_qty = int(pos["quantity"])
         sell_qty = held_qty if quantity is None else int(quantity)
