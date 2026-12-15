@@ -1,4 +1,4 @@
-"""Private Telegram bot interface for IQTS v0.7.0."""
+"""Private Telegram bot interface for IQTS v1.0.1."""
 
 from __future__ import annotations
 
@@ -58,6 +58,7 @@ from iqts.engines.regime import assess_market_regime
 from iqts.engines.swing import run_swing_scan
 from iqts.execution.paper_broker import execute_paper_buy, execute_paper_sell
 from iqts.portfolio.ledger import get_portfolio_summary, get_recent_journal
+from iqts.portfolio.monitor import evaluate_open_paper_positions_eod
 from iqts.portfolio.snapshots import export_journal_csv_bytes, record_equity_snapshot
 from iqts.security.auth import UserRateLimiter, is_command_allowed, record_audit_event
 from iqts.telegram.formatters import (
@@ -80,7 +81,7 @@ from iqts.telegram.formatters import (
     format_walkforward_text,
     format_watchlist_text,
 )
-from iqts.universe.security_master import list_instruments, resolve_symbol
+from iqts.universe.security_master import list_instruments, resolve_symbol, resolve_symbol_with_exchange
 
 logger = logging.getLogger("iqts.telegram")
 PAGE_SIZE = 5
@@ -235,13 +236,16 @@ async def _guard(
 ) -> bool:
     user = update.effective_user
     user_id = user.id if user else None
-    allowed, reason = is_command_allowed(command, user_id, cfg, rate_limiter=rate_limiter)
+    chat_type = update.effective_chat.type if update.effective_chat else None
+    allowed, reason = is_command_allowed(command, user_id, cfg, rate_limiter=rate_limiter, chat_type=chat_type)
     if cfg.db_path.exists():
         await asyncio.to_thread(record_audit_event, cfg.db_path, user_id, command, reason)
     if not allowed:
         if update.effective_message:
             if reason == "UNAUTHORIZED_USER":
                 msg = "Access denied: unauthorized Telegram user."
+            elif reason == "PRIVATE_CHAT_ONLY":
+                msg = "Command blocked: IQTS only responds in private 1-on-1 chats."
             elif reason == "RATE_LIMITED":
                 msg = "Please wait a moment before sending another command."
             else:
@@ -316,9 +320,11 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
                     sync_all_market_data, cfg.db_path, cfg.holidays, cfg.google_finance_sheet_csv_url
                 )
                 triggered = await asyncio.to_thread(evaluate_active_alerts, cfg.db_path, False)
+                eod_exits = []
                 if job_name == "eod_data_sync":
+                    eod_exits = await asyncio.to_thread(evaluate_open_paper_positions_eod, cfg.db_path, cfg.risk_policy, False)
                     await asyncio.to_thread(record_equity_snapshot, cfg.db_path, cfg.risk_policy)
-                details = f"yahoo={rep.yahoo_saved}, gf={rep.google_finance_saved}, alerts={len(triggered)}"
+                details = f"yahoo={rep.yahoo_saved}, gf={rep.google_finance_saved}, alerts={len(triggered)}, exits={len(eod_exits)}"
             elif job_name == "intraday_research_check":
                 cands = await asyncio.to_thread(
                     run_intraday_scan, cfg.db_path, "5m", cfg.strategies.get("intraday"), False
@@ -546,8 +552,8 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
             return
         sym = args[0].upper()
         qty = int(args[1]) if len(args) >= 2 else None
-        inst = await asyncio.to_thread(resolve_symbol, cfg.db_path, sym)
-        s = await asyncio.to_thread(load_daily_series, cfg.db_path, inst.instrument_id, allow_demo=False) if inst else None
+        inst, target_exch = await asyncio.to_thread(resolve_symbol_with_exchange, cfg.db_path, sym)
+        s = await asyncio.to_thread(load_daily_series, cfg.db_path, inst.instrument_id, allow_demo=False, exchange=target_exch) if inst else None
         if not s:
             await update.effective_message.reply_text(f"No latest market price found for {sym}.")
             return

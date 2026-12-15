@@ -27,12 +27,12 @@ class BarSeries:
 def load_daily_series(
     db_path: Path,
     instrument_id: str,
-    adjustment_status: str = "ADJUSTED",
+    adjustment_status: str = "AUTO",
     limit: int = 300,
     allow_demo: bool = False,
     exchange: str | None = None,
 ) -> BarSeries | None:
-    """Load chronological daily bars for a specific exchange; excludes synthetic_demo unless allow_demo=True."""
+    """Load chronological daily bars for a specific exchange without mixing ADJUSTED and UNADJUSTED series."""
     conn = get_connection(db_path)
     try:
         sym_row = conn.execute(
@@ -44,16 +44,21 @@ def load_daily_series(
 
         target_exchange = (exchange or sym_row["exchange_primary"] or "NSE").upper()
         demo_clause = "" if allow_demo else "AND provider != 'synthetic_demo'"
-        rows = conn.execute(
-            f"""
-            SELECT market_timestamp_utc, open, high, low, close, volume, data_quality_score, provider
-            FROM market_bars
-            WHERE instrument_id = ? AND exchange = ? AND timeframe = '1d' AND adjustment_status = ? {demo_clause}
-            ORDER BY market_timestamp_utc DESC
-            LIMIT ?;
-            """,
-            (instrument_id, target_exchange, adjustment_status, int(limit)),
-        ).fetchall()
+        statuses = ("ADJUSTED", "UNADJUSTED") if adjustment_status.upper() == "AUTO" else (adjustment_status,)
+        rows = []
+        for st in statuses:
+            rows = conn.execute(
+                f"""
+                SELECT market_timestamp_utc, open, high, low, close, volume, data_quality_score, provider
+                FROM market_bars
+                WHERE instrument_id = ? AND exchange = ? AND timeframe = '1d' AND adjustment_status = ? {demo_clause}
+                ORDER BY market_timestamp_utc DESC
+                LIMIT ?;
+                """,
+                (instrument_id, target_exchange, st, int(limit)),
+            ).fetchall()
+            if rows:
+                break
     finally:
         conn.close()
 

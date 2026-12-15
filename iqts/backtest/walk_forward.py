@@ -1,4 +1,4 @@
-"""Walk-Forward Validation & Anti-Look-Ahead Verification Suite (v0.8.0)."""
+"""Walk-Forward Validation & Anti-Look-Ahead Verification Suite (v1.0.1)."""
 
 from __future__ import annotations
 

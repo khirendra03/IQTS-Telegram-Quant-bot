@@ -1,4 +1,4 @@
-"""Immutable SignalContract, Strategy Registry, and Signal Lifecycle Persistence (v0.7.0)."""
+"""Immutable SignalContract, Strategy Registry, and Signal Lifecycle Persistence (v1.0.1)."""
 
 from __future__ import annotations
 

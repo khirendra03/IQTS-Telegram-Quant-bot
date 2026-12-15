@@ -1,4 +1,4 @@
-"""Holiday-aware JobQueue market-session scheduler and /health diagnostics (v0.7.0)."""
+"""Holiday-aware JobQueue market-session scheduler and /health diagnostics (v1.0.1)."""
 
 from __future__ import annotations
 

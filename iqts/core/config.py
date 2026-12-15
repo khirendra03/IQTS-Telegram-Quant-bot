@@ -115,7 +115,7 @@ def load_config(
 
     return IQTSConfig(
         app_name=str(app_sec.get("name", "IQTS Telegram Quant Assistant")),
-        version=str(app_sec.get("version", "0.8.0")),
+        version=str(app_sec.get("version", "1.0.1")),
         timezone=os.environ.get("IQTS_TIMEZONE", str(app_sec.get("timezone", "Asia/Kolkata"))),
         live_execution_enabled=False,
         telegram_bot_token=token,

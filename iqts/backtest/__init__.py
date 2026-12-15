@@ -1,4 +1,4 @@
-"""Deterministic Event-Driven Portfolio Backtester & Walk-Forward Suite (v0.8.0)."""
+"""Deterministic Event-Driven Portfolio Backtester & Walk-Forward Suite (v1.0.1)."""
 
 from iqts.backtest.engine import BacktestResult, BacktestTrade, run_portfolio_backtest
 from iqts.backtest.metrics import BacktestMetrics, compute_backtest_metrics

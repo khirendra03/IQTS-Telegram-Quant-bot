@@ -1,6 +1,6 @@
 app:
   name: "IQTS Telegram Quant Assistant"
-  version: "1.0.0"
+  version: "1.0.1"
   environment: "termux"
   timezone: "Asia/Kolkata"
   live_execution_enabled: false

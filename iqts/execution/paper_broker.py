@@ -1,4 +1,4 @@
-"""Atomic Paper Trading Broker using integer paise accounting (Audited v0.6.1)."""
+"""Atomic Paper Trading Broker using integer paise accounting (Audited v1.0.1)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 from iqts.database.connection import transaction
 from iqts.execution.charges import calculate_delivery_charges
 from iqts.risk.manager import evaluate_buy_risk_with_conn
-from iqts.universe.security_master import resolve_symbol
+from iqts.universe.security_master import resolve_symbol_with_exchange
 
 
 @dataclass(frozen=True)
@@ -106,7 +106,7 @@ def execute_paper_buy(
             symbol=symbol,
         )
 
-    inst = resolve_symbol(db_path, symbol)
+    inst, target_exchange = resolve_symbol_with_exchange(db_path, symbol)
     if not inst:
         return PaperExecutionResult(False, f"Unknown symbol '{symbol}' in Security Master.", symbol=symbol)
     canonical_sym = inst.nse_symbol or inst.bse_code or symbol.upper()
@@ -121,10 +121,11 @@ def execute_paper_buy(
             f"Unsupported instrument type '{inst.instrument_type}' for cash paper equity.",
             symbol=canonical_sym,
         )
-    if inst.exchange_primary.upper() not in {"NSE", "BSE"}:
+    target_exchange = (target_exchange or target_exchange or "NSE").upper()
+    if target_exchange not in {"NSE", "BSE"}:
         return PaperExecutionResult(
             False,
-            f"Unsupported exchange '{inst.exchange_primary}'.",
+            f"Unsupported exchange '{target_exchange}'.",
             symbol=canonical_sym,
         )
 
@@ -171,13 +172,13 @@ def execute_paper_buy(
         qty = decision.quantity
         fill_p = _to_paise(fill_price)
         gross_p = qty * fill_p
-        charges = calculate_delivery_charges("BUY", gross_p, risk_policy.get("statutory_costs"))
+        charges = calculate_delivery_charges("BUY", gross_p, risk_policy.get("statutory_costs"), exchange=target_exchange)
         reserve_p = _to_paise(float(risk_policy.get("capital_policy", {}).get("cash_reserve_inr", 2000.0)))
 
         while qty > 0 and (cash_p - gross_p - charges.total_paise) < reserve_p:
             qty -= 1
             gross_p = qty * fill_p
-            charges = calculate_delivery_charges("BUY", gross_p, risk_policy.get("statutory_costs"))
+            charges = calculate_delivery_charges("BUY", gross_p, risk_policy.get("statutory_costs"), exchange=target_exchange)
 
         if qty <= 0:
             return PaperExecutionResult(
@@ -189,7 +190,7 @@ def execute_paper_buy(
         conn.execute(
             """
             INSERT INTO strategies (strategy_id, name, version, engine_type, eligibility, config_json, updated_at_utc)
-            VALUES (?, ?, '1.1.0', 'SWING', 'PAPER_ELIGIBLE', '{}', ?)
+            VALUES (?, ?, '1.0.1', 'SWING', 'PAPER_ELIGIBLE', '{}', ?)
             ON CONFLICT(strategy_id) DO NOTHING;
             """,
             (strategy_id, strategy_id, now_utc),
@@ -199,7 +200,7 @@ def execute_paper_buy(
             INSERT INTO paper_orders (order_id, signal_id, symbol, exchange, side, order_type, quantity, limit_price, status, created_at_utc)
             VALUES (?, ?, ?, ?, 'BUY', 'MARKET', ?, ?, 'FILLED', ?);
             """,
-            (order_id, signal_id, canonical_sym, inst.exchange_primary, qty, fill_price, now_utc),
+            (order_id, signal_id, canonical_sym, target_exchange, qty, fill_price, now_utc),
         )
         conn.execute(
             """
@@ -207,7 +208,7 @@ def execute_paper_buy(
             VALUES (?, ?, ?, ?, 'BUY', ?, ?, ?, ?, ?, ?);
             """,
             (
-                fill_id, order_id, canonical_sym, inst.exchange_primary, qty, fill_p,
+                fill_id, order_id, canonical_sym, target_exchange, qty, fill_p,
                 gross_p, charges.total_paise, json.dumps(charges.__dict__), now_utc,
             ),
         )
@@ -220,7 +221,7 @@ def execute_paper_buy(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?);
             """,
             (
-                pos_id, canonical_sym, inst.exchange_primary, strategy_id, qty, fill_price,
+                pos_id, canonical_sym, target_exchange, strategy_id, qty, fill_price,
                 stop_loss, target_price, now_utc, charges.total_paise, charges.total_paise,
             ),
         )
@@ -260,7 +261,8 @@ def execute_paper_sell(
     if not math.isfinite(slippage_bps) or slippage_bps < 0:
         return PaperExecutionResult(False, "Slippage must be finite and non-negative.", symbol=symbol)
 
-    canonical_sym = symbol.strip().upper().removesuffix(".NS").removesuffix(".BO")
+    inst_sell, _ = resolve_symbol_with_exchange(db_path, symbol)
+    canonical_sym = (inst_sell.nse_symbol or inst_sell.bse_code) if inst_sell else symbol.strip().upper().removeprefix("NSE:").removeprefix("BSE:").removesuffix(".NS").removesuffix(".BO")
     order_id = f"ORD-{uuid.uuid4().hex[:10].upper()}"
     fill_id = f"FIL-{uuid.uuid4().hex[:10].upper()}"
     trade_id = f"TRD-{uuid.uuid4().hex[:10].upper()}"
@@ -296,7 +298,7 @@ def execute_paper_sell(
                 symbol=canonical_sym,
             )
 
-        sell_charges = calculate_delivery_charges("SELL", gross_sell_p, risk_policy.get("statutory_costs"))
+        sell_charges = calculate_delivery_charges("SELL", gross_sell_p, risk_policy.get("statutory_costs"), exchange=str(pos["exchange"] or "NSE"))
         rem_entry_charges_p = int(pos["remaining_entry_charges_paise"] or 0)
         if sell_qty == held_qty:
             alloc_entry_charges_p = rem_entry_charges_p

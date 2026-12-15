@@ -1,4 +1,4 @@
-"""Portfolio Risk Manager and Position Sizer for IQTS (Audited v0.6.1)."""
+"""Portfolio Risk Manager and Position Sizer for IQTS (Audited v1.0.1)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ class RiskDecision:
     max_correlation: float | None
     correlation_status: str = "NOT_APPLICABLE"  # NOT_APPLICABLE, PASS, FAIL, UNKNOWN
     rejection_reasons: list[str] = field(default_factory=list)
+    estimated_cost_inr: float = 0.0
+    total_effective_risk_inr: float = 0.0
 
 
 def _pearson_correlation(xs: list[float], ys: list[float]) -> float | None:
@@ -151,12 +153,24 @@ def evaluate_buy_risk_with_conn(
     else:
         corr_status = "PASS"
 
-    risk_per_share = entry_price - stop_loss
+    stat_cfg = risk_policy.get("statutory_costs", {})
+    dp_fee = float(stat_cfg.get("dp_sell_charge_inr", 15.93))
+    cost_per_share = entry_price * 0.0035
+    nominal_risk_per_share = entry_price - stop_loss
+    include_costs = bool(cap.get("include_costs_in_sizing", False))
+
     allowed_trade_risk = min(total_equity_inr * risk_pct, max_risk_trade)
     allowed_agg_risk = min(total_equity_inr * agg_risk_pct, max_agg_risk)
-    remaining_agg_risk = max(0.0, allowed_agg_risk - open_stop_risk)
+    if include_costs:
+        risk_per_share = nominal_risk_per_share + cost_per_share
+        trade_budget = max(0.0, allowed_trade_risk - dp_fee)
+        remaining_agg_risk = max(0.0, allowed_agg_risk - open_stop_risk - dp_fee)
+    else:
+        risk_per_share = nominal_risk_per_share
+        trade_budget = allowed_trade_risk
+        remaining_agg_risk = max(0.0, allowed_agg_risk - open_stop_risk)
 
-    q_risk = math.floor(allowed_trade_risk / risk_per_share)
+    q_risk = math.floor(trade_budget / risk_per_share)
     q_agg = math.floor(remaining_agg_risk / risk_per_share)
     q_alloc = math.floor(max_alloc / entry_price)
     deployable_cash = max(0.0, cash_available_inr - reserve)
@@ -172,7 +186,9 @@ def evaluate_buy_risk_with_conn(
             reasons.append("POSITION_SIZE_ZERO")
 
     planned_val = round(qty * entry_price, 2)
-    planned_risk = round(qty * risk_per_share, 2)
+    planned_risk = round(qty * nominal_risk_per_share, 2)
+    est_cost = round((qty * cost_per_share) + (dp_fee if qty > 0 else 0.0), 2)
+    eff_risk = round(planned_risk + est_cost, 2)
 
     return RiskDecision(
         approved=(len(reasons) == 0 and qty > 0),
@@ -183,6 +199,8 @@ def evaluate_buy_risk_with_conn(
         max_correlation=max_corr,
         correlation_status=corr_status,
         rejection_reasons=reasons,
+        estimated_cost_inr=est_cost if not reasons else 0.0,
+        total_effective_risk_inr=eff_risk if not reasons else 0.0,
     )
 
 

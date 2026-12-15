@@ -67,7 +67,7 @@ def calculate_charges(
     if quantity <= 0 or price_paise <= 0:
         return ChargesBreakdown(0, 0, 0, 0, 0, 0, 0, 0)
     if segment.upper() != "EQ":
-        raise ValueError(f"Unsupported segment '{segment}' in v0.8.0 cash backtester.")
+        raise ValueError(f"Unsupported segment '{segment}' in v1.0.1 cash backtester.")
 
     gross_val = Decimal(quantity) * Decimal(price_paise)
     side_u = side.upper()
@@ -117,21 +117,26 @@ def calculate_delivery_charges(
     side: str,
     gross_value_paise: int,
     statutory_cfg: dict[str, Any] | None = None,
+    exchange: str = "NSE",
 ) -> ChargesBreakdown:
-    """Compute FY 2026-27 Indian cash delivery charges in integer paise."""
+    """Compute FY 2026-27 Indian cash delivery charges in integer paise (NSE & BSE)."""
     cfg = statutory_cfg or {}
     val = Decimal(gross_value_paise)
     side_u = side.upper()
+    exch_u = exchange.upper()
 
     stt_pct = Decimal(str(cfg.get("delivery_stt_pct", 0.1))) / Decimal("100")
-    nse_txn_pct = Decimal(str(cfg.get("nse_cash_txn_charge_pct", 0.00307))) / Decimal("100")
+    if exch_u == "BSE":
+        txn_rate = Decimal(str(cfg.get("bse_cash_txn_charge_pct", 0.00375))) / Decimal("100")
+    else:
+        txn_rate = Decimal(str(cfg.get("nse_cash_txn_charge_pct", 0.00307))) / Decimal("100")
     sebi_pct = Decimal(str(cfg.get("sebi_turnover_fee_pct", 0.0001))) / Decimal("100")
     stamp_pct = Decimal(str(cfg.get("stamp_duty_buy_pct", 0.015))) / Decimal("100")
     gst_rate = Decimal(str(cfg.get("gst_pct", 18.0))) / Decimal("100")
     dp_sell_paise = _round_paise(Decimal(str(cfg.get("dp_sell_charge_inr", 15.93))) * Decimal("100"))
 
     stt = _round_paise(val * stt_pct)
-    exch_txn = _round_paise(val * nse_txn_pct)
+    exch_txn = _round_paise(val * txn_rate)
     sebi = _round_paise(val * sebi_pct)
     stamp = _round_paise(val * stamp_pct) if side_u == "BUY" else 0
     dp_fee = dp_sell_paise if side_u == "SELL" else 0

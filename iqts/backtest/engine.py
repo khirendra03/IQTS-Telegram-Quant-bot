@@ -1,4 +1,4 @@
-"""Chronological Event-Driven Portfolio Backtester (integer paise, zero look-ahead, v0.8.0)."""
+"""Chronological Event-Driven Portfolio Backtester (integer paise, zero look-ahead, v1.0.1)."""
 
 from __future__ import annotations
 

@@ -43,13 +43,13 @@ def validate_bars(
     jump_threshold_pct: float = 35.0,
 ) -> ValidationReport:
     """Validate OHLCV bars for integrity, duplicates, session dates, and corporate-action jumps."""
-    seen_keys: set[tuple[str, str, str, str]] = set()
+    seen_keys: set[tuple[str, str, str, str, str]] = set()
     valid: list[OHLCVBar] = []
     issues: list[str] = []
     rejected = 0
 
     sorted_bars = sorted(bars, key=lambda b: b.market_timestamp_utc)
-    prev_close: dict[str, float] = {}
+    prev_close: dict[tuple[str, str], float] = {}
 
     for idx, bar in enumerate(sorted_bars):
         if bar.adjustment_status not in {"ADJUSTED", "UNADJUSTED"}:
@@ -84,7 +84,7 @@ def validate_bars(
             continue
 
         ts_utc = bar.market_timestamp_utc.astimezone(timezone.utc)
-        dedup_key = (bar.instrument_id, bar.timeframe, ts_utc.isoformat(), bar.adjustment_status)
+        dedup_key = (bar.instrument_id, bar.exchange, bar.timeframe, ts_utc.isoformat(), bar.adjustment_status)
         if dedup_key in seen_keys:
             rejected += 1
             issues.append(f"Bar {idx}: duplicate timestamp {ts_utc.isoformat()}")
@@ -98,7 +98,7 @@ def validate_bars(
             continue
 
         # Flag large single-bar discontinuity (possible unadjusted split/bonus)
-        last_c = prev_close.get(bar.instrument_id)
+        last_c = prev_close.get((bar.instrument_id, bar.exchange))
         if last_c is not None and last_c > 0:
             pct_move = abs(bar.close - last_c) / last_c * 100.0
             if pct_move > jump_threshold_pct and bar.adjustment_status == "UNADJUSTED":
@@ -106,7 +106,7 @@ def validate_bars(
                     f"Bar {idx}: {pct_move:.1f}% discontinuity on UNADJUSTED data ({ist_date})"
                 )
 
-        prev_close[bar.instrument_id] = bar.close
+        prev_close[(bar.instrument_id, bar.exchange)] = bar.close
         valid.append(bar)
 
     total = len(valid) + rejected

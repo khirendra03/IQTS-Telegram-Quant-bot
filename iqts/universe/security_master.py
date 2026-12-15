@@ -28,8 +28,12 @@ class Instrument:
 
 
 def normalize_symbol_token(raw: str) -> tuple[str, str | None]:
-    """Strip .NS/.BO suffixes and return (clean_token, inferred_exchange)."""
+    """Strip .NS/.BO suffixes or NSE:/BSE: prefixes and return (clean_token, inferred_exchange)."""
     tok = raw.strip().upper()
+    if tok.startswith("NSE:"):
+        return tok[4:], "NSE"
+    if tok.startswith("BSE:"):
+        return tok[4:], "BSE"
     if tok.endswith(".NS"):
         return tok[:-3], "NSE"
     if tok.endswith(".BO"):
@@ -104,11 +108,26 @@ def seed_universe_from_config(db_path: Path, items: list[dict[str, Any]]) -> int
     return count
 
 
+def resolve_symbol_with_exchange(db_path: Path, query: str | None) -> tuple[Instrument | None, str | None]:
+    """Resolve symbol and preserve explicit exchange suffix (.NS/.BO) or prefix (NSE:/BSE:)."""
+    if not query or not isinstance(query, str) or not query.strip():
+        return None, None
+    token, inferred_exch = normalize_symbol_token(query)
+    inst = _resolve_by_token(db_path, token)
+    if not inst:
+        return None, inferred_exch
+    return inst, (inferred_exch or inst.exchange_primary)
+
+
 def resolve_symbol(db_path: Path, query: str | None) -> Instrument | None:
     """Resolve an NSE symbol, BSE scrip code, ISIN, or .NS/.BO ticker to a canonical Instrument."""
     if not query or not isinstance(query, str) or not query.strip():
         return None
     token, _ = normalize_symbol_token(query)
+    return _resolve_by_token(db_path, token)
+
+
+def _resolve_by_token(db_path: Path, token: str) -> Instrument | None:
     conn = get_connection(db_path)
     try:
         row = conn.execute(

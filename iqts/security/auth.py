@@ -50,10 +50,14 @@ def is_command_allowed(
     user_id: int | None,
     cfg: IQTSConfig,
     rate_limiter: UserRateLimiter | None = None,
+    chat_type: str | None = "private",
 ) -> tuple[bool, str]:
-    """Check user allowlist, rate limit, and centralized read-only mode restrictions."""
+    """Check user allowlist, private-chat boundary, rate limit, and read-only mode."""
     if not is_authorized_user(user_id, cfg):
         return False, "UNAUTHORIZED_USER"
+
+    if chat_type is not None and chat_type.lower() != "private":
+        return False, "PRIVATE_CHAT_ONLY"
 
     if rate_limiter is not None and user_id is not None:
         if not rate_limiter.check_and_record(int(user_id)):

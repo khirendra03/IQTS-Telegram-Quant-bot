@@ -70,7 +70,7 @@ def _ensure_strategy_row(db_path: Path, strategy_id: str, cfg_dict: dict[str, An
             conn=conn,
             strategy_id=strategy_id,
             name="Swing Breakout & RS",
-            version="1.1.0",
+            version="1.0.1",
             engine_type="SWING",
             eligibility="PAPER_ELIGIBLE",
             config_dict=cfg_dict,
@@ -269,7 +269,7 @@ def run_swing_scan(
             contract = SignalContract(
                 signal_id=cand.signal_id,
                 strategy_id="swing_breakout_v1",
-                strategy_version="1.1.0",
+                strategy_version="1.0.1",
                 exchange=cand.exchange,
                 symbol=cand.symbol,
                 instrument_id=inst.instrument_id,
