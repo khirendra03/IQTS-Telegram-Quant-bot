@@ -43,6 +43,15 @@ from iqts.engines.swing import run_swing_scan
 from iqts.execution.paper_broker import execute_paper_buy, execute_paper_sell
 from iqts.portfolio.ledger import get_portfolio_summary, get_recent_journal
 from iqts.security.auth import UserRateLimiter, is_command_allowed, record_audit_event
+from iqts.telegram.formatters import (
+    format_momentum_text,
+    format_portfolio_text,
+    format_positions_text,
+    format_ranker_text,
+    format_regime_text,
+    format_risk_text,
+    format_scan_text,
+)
 from iqts.universe.security_master import list_instruments, resolve_symbol
 
 logger = logging.getLogger("iqts.telegram")
@@ -411,12 +420,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         if not await _guard(update, "/regime", cfg, limiter):
             return
         reg = await asyncio.to_thread(assess_market_regime, cfg.db_path, allow_demo=False)
-        await update.effective_message.reply_text(
-            f"MARKET REGIME: {reg.regime}\n"
-            f"Nifty Close: {reg.nifty_close} | EMA200: {reg.nifty_ema200}\n"
-            f"Breadth (>EMA50): {reg.breadth_above_ema50_pct}%\n"
-            f"Realized Vol (20d): {reg.volatility_ann_pct}% | Details: {reg.details}"
-        )
+        await update.effective_message.reply_text(format_regime_text(reg))
 
     async def swing_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/swing", cfg, limiter):
@@ -430,17 +434,8 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
     async def momentum_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/momentum", cfg, limiter):
             return
-        ranked = await asyncio.to_thread(run_momentum_ranker, cfg.db_path, cfg.strategies.get("momentum"), allow_demo=False)
-        if not ranked:
-            await update.effective_message.reply_text("No eligible data for momentum ranking. Run /syncdata or /importudiff.")
-            return
-        lines = ["TOP 10 MOMENTUM RANKING:"]
-        for item in ranked[:10]:
-            lines.append(
-                f"#{item.rank} {item.symbol} ({item.sector}) - {item.total_score}/100 | "
-                f"RS126: {item.rs_126_pct:+.1f}% | 6m: {item.ret_126_pct:+.1f}%"
-            )
-        await update.effective_message.reply_text("\n".join(lines))
+        report = await asyncio.to_thread(run_momentum_ranker, cfg.db_path, "NIFTY50", False)
+        await update.effective_message.reply_text(format_momentum_text(report))
 
     async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/backtest", cfg, limiter):
@@ -480,56 +475,26 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         reg, cands = await asyncio.to_thread(
             run_swing_scan, cfg.db_path, cfg.strategies.get("swing"), cfg.holidays, persist_signals=True, allow_demo=False
         )
-        ranked = await asyncio.to_thread(run_momentum_ranker, cfg.db_path, cfg.strategies.get("momentum"), allow_demo=False)
-        valid = [c for c in cands if c.status == "VALIDATED"]
-        top_names = ", ".join(r.symbol for r in ranked[:5]) if ranked else "None"
-        await update.effective_message.reply_text(
-            f"FULL SCAN SUMMARY:\nRegime: {reg.regime}\n"
-            f"Swing Validated: {len(valid)}/{len(cands)}\nTop 5 Momentum: {top_names}"
-        )
+        report = await asyncio.to_thread(run_momentum_ranker, cfg.db_path, "NIFTY50", False)
+        await update.effective_message.reply_text(format_scan_text(reg, cands, report))
 
     async def portfolio_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/portfolio", cfg, limiter):
             return
         p = await asyncio.to_thread(get_portfolio_summary, cfg.db_path, cfg.risk_policy)
-        await update.effective_message.reply_text(
-            f"PAPER PORTFOLIO (CASH_SWING)\n"
-            f"Total Equity: INR {p.total_equity_inr:.2f}\n"
-            f"Cash Balance: INR {p.cash_balance_inr:.2f} (Reserve: INR {p.reserved_capital_inr:.2f})\n"
-            f"Deployed Capital: INR {p.deployed_capital_inr:.2f}\n"
-            f"Unrealized P&L: INR {p.unrealized_pnl_inr:+.2f}\n"
-            f"Realized P&L: INR {p.realized_pnl_inr:+.2f}\n"
-            f"Total Charges Paid: INR {p.total_charges_inr:.2f}\n"
-            f"Open Positions: {p.open_positions_count} | Open Stop Risk: INR {p.open_stop_risk_inr:.2f} ({p.open_stop_risk_pct:.2f}%)"
-        )
+        await update.effective_message.reply_text(format_portfolio_text(p))
 
     async def positions_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/positions", cfg, limiter):
             return
         p = await asyncio.to_thread(get_portfolio_summary, cfg.db_path, cfg.risk_policy)
-        if not p.positions:
-            await update.effective_message.reply_text("No open paper positions.")
-            return
-        lines = ["OPEN PAPER POSITIONS:"]
-        for pos in p.positions:
-            lines.append(
-                f"{pos.symbol}: {pos.quantity} sh @ INR {pos.avg_entry_inr:.2f} | "
-                f"LTP INR {pos.latest_price_inr:.2f} | Unrl P&L INR {pos.unrealized_pnl_inr:+.2f} | "
-                f"SL {pos.stop_loss_inr:.2f} / Tgt {pos.target_price_inr:.2f}"
-            )
-        await update.effective_message.reply_text("\n".join(lines))
+        await update.effective_message.reply_text(format_positions_text(p))
 
     async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/risk", cfg, limiter):
             return
         p = await asyncio.to_thread(get_portfolio_summary, cfg.db_path, cfg.risk_policy)
-        cap = cfg.risk_policy.get("capital_policy", {})
-        await update.effective_message.reply_text(
-            f"PORTFOLIO RISK REPORT:\n"
-            f"Open Positions: {p.open_positions_count}/{cap.get('max_positions', 2)}\n"
-            f"Open Stop Risk: INR {p.open_stop_risk_inr:.2f} ({p.open_stop_risk_pct:.2f}% / max {cap.get('aggregate_stop_risk_cap_pct', 1.5)}%)\n"
-            f"Sector Exposure: {p.sector_exposure or 'None'}"
-        )
+        await update.effective_message.reply_text(format_risk_text(p, cfg.risk_policy))
 
     async def journal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/journal", cfg, limiter):
@@ -650,17 +615,7 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
         if not await _guard(update, "/ranker", cfg, limiter):
             return
         rows = await asyncio.to_thread(run_master_ranker, cfg.db_path, allow_demo=False)
-        if not rows:
-            await update.effective_message.reply_text("No ranked stocks yet. Run /syncdata first.")
-            return
-        lines = ["MASTER MULTI-FACTOR RANKER (Top 10):"]
-        for idx, r in enumerate(rows[:10], start=1):
-            f_txt = str(r.fundamental_score) if r.fundamental_score is not None else "N/A"
-            lines.append(
-                f"#{idx} {r.symbol} ({r.sector}) -> {r.composite_score}/100 | "
-                f"Tech:{r.technical_score} Fund:{f_txt} News:{r.news_sentiment}"
-            )
-        await update.effective_message.reply_text("\n".join(lines))
+        await update.effective_message.reply_text(format_ranker_text(rows))
 
     async def calendar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await _guard(update, "/calendar", cfg, limiter):
@@ -815,5 +770,16 @@ def create_application(cfg: IQTSConfig, log_file: Path) -> Application:
     app.add_handler(CommandHandler("settings", settings_cmd))
     app.add_handler(CommandHandler("logs", logs_cmd))
     app.add_handler(CommandHandler("backup", backup_cmd))
+    async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+        logger.exception("Unhandled Telegram update error", exc_info=context.error)
+        if isinstance(update, Update) and update.effective_message:
+            try:
+                await update.effective_message.reply_text(
+                    "An internal error occurred while running that command. Check /logs for details."
+                )
+            except Exception:
+                pass
+
     app.add_handler(CallbackQueryHandler(callback_handler))
+    app.add_error_handler(error_handler)
     return app

@@ -112,8 +112,9 @@ def parse_rss_xml(db_path: Path, xml_text: str, source_label: str = "google_news
     return results
 
 
-def fetch_google_news_rss(db_path: Path, query: str = "NSE India stocks") -> list[ClassifiedNews]:
-    q = urllib.parse.quote(query)
+def fetch_google_news_rss(db_path: Path, query: str | None = "NSE India stocks") -> list[ClassifiedNews]:
+    clean_query = (query or "").strip() or "NSE India stocks"
+    q = urllib.parse.quote(clean_query)
     url = f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=15) as resp:

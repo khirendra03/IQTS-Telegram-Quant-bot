@@ -104,8 +104,10 @@ def seed_universe_from_config(db_path: Path, items: list[dict[str, Any]]) -> int
     return count
 
 
-def resolve_symbol(db_path: Path, query: str) -> Instrument | None:
+def resolve_symbol(db_path: Path, query: str | None) -> Instrument | None:
     """Resolve an NSE symbol, BSE scrip code, ISIN, or .NS/.BO ticker to a canonical Instrument."""
+    if not query or not isinstance(query, str) or not query.strip():
+        return None
     token, _ = normalize_symbol_token(query)
     conn = get_connection(db_path)
     try:
