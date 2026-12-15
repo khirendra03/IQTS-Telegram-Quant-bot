@@ -15,7 +15,7 @@ READ_ONLY_COMMANDS = frozenset({
     "/portfolio", "/positions", "/pnl", "/risk", "/journal",
     "/calendar", "/universe", "/settings", "/logs", "/health",
 })
-RESEARCH_WRITE_COMMANDS = frozenset({"/syncdata", "/swing", "/scan", "/news"})
+RESEARCH_WRITE_COMMANDS = frozenset({"/syncdata", "/swing", "/scan", "/news", "/importudiff", "/importbse"})
 PORTFOLIO_WRITE_COMMANDS = frozenset({"/paperbuy", "/papersell", "/backup"})
 
 

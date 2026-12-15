@@ -55,7 +55,7 @@ def _fetch_yahoo_chart(instrument_id: str, ticker: str, exchange: str, range_str
             continue
 
         o_f, h_f, l_f, c_f = float(o), float(h), float(l), float(raw_c)
-        adj_status = "RAW"
+        adj_status = "UNADJUSTED"
         if adj and i < len(adj) and adj[i] is not None and c_f > 0:
             adj_c = float(adj[i])
             factor = adj_c / c_f

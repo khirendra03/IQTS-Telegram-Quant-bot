@@ -5,12 +5,22 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from iqts.data.calendar import IST, latest_expected_trading_date
 from iqts.data.reader import load_daily_series
+from iqts.core.contracts import (
+    DataQuality,
+    ExecutionMode,
+    SignalContract,
+    SignalSide,
+    compute_config_hash,
+    persist_immutable_signal,
+    register_strategy_version,
+)
 from iqts.database.connection import get_connection, transaction
 from iqts.engines.regime import RegimeAssessment, assess_market_regime
 from iqts.indicators.technical import (
@@ -54,26 +64,16 @@ def _classify_score(score: int) -> str:
     return "REJECT"
 
 
-def _ensure_strategy_row(db_path: Path, strategy_id: str, cfg_dict: dict[str, Any]) -> None:
-    now_utc = datetime.now(timezone.utc).isoformat()
+def _ensure_strategy_row(db_path: Path, strategy_id: str, cfg_dict: dict[str, Any]) -> str:
     with transaction(db_path) as conn:
-        conn.execute(
-            """
-            INSERT INTO strategies (strategy_id, name, version, engine_type, eligibility, config_json, updated_at_utc)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(strategy_id) DO UPDATE SET
-                config_json = excluded.config_json,
-                updated_at_utc = excluded.updated_at_utc;
-            """,
-            (
-                strategy_id,
-                "Swing Breakout & RS",
-                "1.1.0",
-                "SWING",
-                "PAPER_ELIGIBLE",
-                json.dumps(cfg_dict),
-                now_utc,
-            ),
+        return register_strategy_version(
+            conn=conn,
+            strategy_id=strategy_id,
+            name="Swing Breakout & RS",
+            version="1.1.0",
+            engine_type="SWING",
+            eligibility="PAPER_ELIGIBLE",
+            config_dict=cfg_dict,
         )
 
 
@@ -129,8 +129,7 @@ def run_swing_scan(
     )
     expected_td = latest_expected_trading_date(ref_dt=reference_dt, holidays=holidays)
 
-    if persist_signals:
-        _ensure_strategy_row(db_path, "swing_breakout_v1", scfg)
+    cfg_hash = _ensure_strategy_row(db_path, "swing_breakout_v1", scfg) if persist_signals else compute_config_hash(scfg)
 
     candidates: list[SwingCandidate] = []
     for inst in list_instruments(db_path, liquid_only=True):
@@ -267,44 +266,45 @@ def run_swing_scan(
         candidates.append(cand)
 
         if persist_signals and existing_id is None:
-            now_utc = datetime.now(timezone.utc).isoformat()
-            with transaction(db_path) as conn:
-                conn.execute(
-                    """
-                    INSERT INTO signals (
-                        signal_id, symbol, exchange, strategy_id, side, timeframe,
-                        entry_price, stop_loss, target_price, risk_reward,
-                        score, data_quality_score, status, rejection_reason,
-                        data_timestamp_utc, strategy_version, created_at_utc
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    (
-                        cand.signal_id,
-                        cand.symbol,
-                        cand.exchange,
-                        "swing_breakout_v1",
-                        "BUY",
-                        "1d",
-                        cand.entry,
-                        cand.stop_loss,
-                        cand.target,
-                        cand.risk_reward,
-                        cand.score,
-                        cand.data_quality_score,
-                        cand.status,
-                        cand.rejection_reason,
-                        cand.data_timestamp_utc,
-                        "1.1.0",
-                        now_utc,
-                    ),
-                )
-                conn.execute(
-                    """
-                    INSERT INTO signal_events (signal_id, from_status, to_status, note, created_at_utc)
-                    VALUES (?, ?, ?, ?, ?);
-                    """,
-                    (cand.signal_id, "DETECTED", cand.status, cand.rejection_reason or "Passed v0.3.1 checks", now_utc),
-                )
+            contract = SignalContract(
+                signal_id=cand.signal_id,
+                strategy_id="swing_breakout_v1",
+                strategy_version="1.1.0",
+                exchange=cand.exchange,
+                symbol=cand.symbol,
+                instrument_id=inst.instrument_id,
+                timeframe="1d",
+                side=SignalSide.BUY,
+                entry_price_paise=int(round(cand.entry * 100)),
+                stop_loss_paise=int(round(cand.stop_loss * 100)),
+                target_price_paise=int(round(cand.target * 100)),
+                score=Decimal(str(cand.score)),
+                data_quality=DataQuality.VALID if cand.data_quality_score >= 70 else DataQuality.SUSPECT,
+                execution_mode=ExecutionMode.PAPER if not allow_demo else ExecutionMode.RESEARCH,
+                generated_at_ist=datetime.now(IST),
+                data_asof_ist=datetime.fromisoformat(cand.data_timestamp_utc).astimezone(IST),
+                valid_until_ist=None,
+                source_hash=None,
+                configuration_hash=cfg_hash,
+                explanation=cand.rejection_reason or "Passed Swing Breakout & RS126 checks",
+            )
+            persist_immutable_signal(
+                db_path=db_path,
+                contract=contract,
+                initial_status=cand.status,
+                data_quality_score=cand.data_quality_score,
+                evidence={
+                    "regime": cand.regime,
+                    "rs_126_pct": cand.rs_126_pct,
+                    "rel_volume": cand.rel_volume,
+                    "ema_50": round(e50, 2),
+                    "ema_200": round(e200, 2),
+                    "atr_14": round(atr14, 2),
+                    "classification": cand.classification,
+                },
+                rejection_reason=cand.rejection_reason,
+                event_note=cand.rejection_reason or "Passed Swing Breakout & RS126 checks",
+            )
 
     candidates.sort(key=lambda x: (x.status == "VALIDATED", x.score), reverse=True)
     return regime_info, candidates

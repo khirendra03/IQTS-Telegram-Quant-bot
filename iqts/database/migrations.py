@@ -373,6 +373,71 @@ MIGRATIONS: tuple[Migration, ...] = (
             ON market_bars(instrument_id, exchange, timeframe, market_timestamp_utc);
         """,
     ),
+    Migration(
+        version=6,
+        name="006_v070_foundation",
+        sql="""
+        ALTER TABLE signals ADD COLUMN instrument_id TEXT;
+        ALTER TABLE signals ADD COLUMN configuration_hash TEXT;
+        ALTER TABLE signals ADD COLUMN source_hash TEXT;
+
+        CREATE TABLE IF NOT EXISTS strategy_versions (
+            strategy_id TEXT NOT NULL,
+            version TEXT NOT NULL,
+            config_hash TEXT NOT NULL,
+            config_json TEXT NOT NULL,
+            eligibility TEXT NOT NULL,
+            created_at_utc TEXT NOT NULL,
+            PRIMARY KEY (strategy_id, version)
+        );
+
+        CREATE TABLE IF NOT EXISTS risk_decisions (
+            decision_id TEXT PRIMARY KEY,
+            signal_id TEXT NOT NULL,
+            approved INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            planned_value_paise INTEGER NOT NULL,
+            planned_risk_paise INTEGER NOT NULL,
+            correlation_status TEXT NOT NULL,
+            max_correlation REAL,
+            rejection_reasons_json TEXT NOT NULL,
+            decided_at_utc TEXT NOT NULL,
+            FOREIGN KEY (signal_id) REFERENCES signals(signal_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS signal_evidence (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            signal_id TEXT NOT NULL,
+            metric_name TEXT NOT NULL,
+            metric_value TEXT NOT NULL,
+            created_at_utc TEXT NOT NULL,
+            FOREIGN KEY (signal_id) REFERENCES signals(signal_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS data_imports (
+            import_id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            exchange TEXT NOT NULL,
+            source_filename TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            records_total INTEGER NOT NULL,
+            records_saved INTEGER NOT NULL,
+            records_rejected INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            imported_at_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS job_runs (
+            job_name TEXT NOT NULL,
+            run_date_ist TEXT NOT NULL,
+            status TEXT NOT NULL,
+            details TEXT,
+            started_at_utc TEXT NOT NULL,
+            finished_at_utc TEXT,
+            PRIMARY KEY (job_name, run_date_ist)
+        );
+        """,
+    ),
 )
 
 
